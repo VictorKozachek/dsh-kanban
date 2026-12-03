@@ -202,6 +202,72 @@ for role, order in ROLES:
     chunks.append(build_role(role, order, name, description))
 
 text = "\n".join(chunks)
+
+# ── Пост-обработка под установленный DSH: правки живут здесь, а не только в
+# сгенерированном JSON. Иначе следующий прогон вернёт недоступные плагины.
+LIST_AGENTS = (
+    "              - id: tool-subagent-list-agents\n"
+    "                name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'\n"
+)
+ASK_USER = (
+    "          - id: tool-ask-user\n"
+    "            name: '@deepseek-ai/dsh-tool-ask-user'\n"
+)
+ASK_USER_FIXED = (
+    "          - id: tool-ask-user\n"
+    "            name: '@deepseek-ai/dsh-tool-ask-user'\n"
+    "            config:\n"
+    "              mode: timed\n"
+    "              timeout: 120\n"
+)
+MARKET = (
+    "          - id: tool-plugin-market\n"
+    "            name: '@deepseek-ai/dsh-plugin-market/tools'\n"
+)
+MARKET_FIXED = (
+    "          - id: tool-plugin-market\n"
+    "            name: '@deepseek-ai/dsh-plugin-market/tools'\n"
+    "            disabled: true\n"
+)
+MEMORY_GROUP = (
+    "          - id: memory-group\n"
+    "            name: cordis:group\n"
+    "            group: true\n"
+    "            isolate:\n"
+    "              memory: true\n"
+    "            config:\n"
+    "              - id: memory\n"
+    "                name: '@vkozachek/dsh-memory'\n"
+    "                config:\n"
+    "                  namespace: auto\n"
+    "                  inject:\n"
+    "                    enabled: true\n"
+    "                    top_k: 3\n"
+    "                    token_budget: 600\n"
+    "                  search:\n"
+    "                    default_status: all\n"
+)
+ASK_ROLES = {"manager", "dispatcher", "analyst"}
+
+
+def fix_role_text(role: str, text: str) -> str:
+    if text.count(LIST_AGENTS) != 1:
+        sys.exit(f"пост-обработка {role}: list-agents найден не один раз")
+    if text.count(ASK_USER) != 1:
+        sys.exit(f"пост-обработка {role}: ask-user найден не один раз")
+    if text.count(MARKET) != 1:
+        sys.exit(f"пост-обработка {role}: plugin-market найден не один раз")
+    text = text.replace(LIST_AGENTS, "")
+    text = text.replace(ASK_USER, ASK_USER_FIXED if role in ASK_ROLES else "")
+    text = text.replace(MARKET, MARKET_FIXED + MEMORY_GROUP)
+    # В шаблоне после market может идти его `disabled: true`; после вставки
+    # memory-group эта строка оказалась бы у memory — убираем.
+    text = text.replace(MEMORY_GROUP + "            disabled: true\n", MEMORY_GROUP)
+    return text
+
+
+chunks = [chunks[0]] + [fix_role_text(role, chunk) for (role, _), chunk in zip(ROLES, chunks[1:])]
+text = "\n".join(chunks)
 out_path.write_text(text, encoding="utf-8")
 
 # ── JSON-артефакт: те же определения, форма реестра пресетов ─────────────────
@@ -236,6 +302,17 @@ for (role, order), definition in zip(ROLES, definitions):
         sys.exit(f"JSON: роль {role} с order {order} не совпала с YAML ({definition.get('id')}/{definition.get('order')})")
     if not definition.get("plugins"):
         sys.exit(f"JSON: у роли {role} пустой список plugins")
+    ids = [item.get("id") for item in definition["plugins"] if isinstance(item, dict)]
+    if "tool-subagent-list-agents" in ids:
+        sys.exit(f"JSON: у роли {role} остался list-agents")
+    ask = next((item for item in definition["plugins"] if item.get("id") == "tool-ask-user"), None)
+    if role in ASK_ROLES:
+        if not ask or ask.get("config", {}).get("mode") != "timed" or ask.get("config", {}).get("timeout") != 120:
+            sys.exit(f"JSON: у роли {role} неверный ask-user")
+    elif ask is not None:
+        sys.exit(f"JSON: у роли {role} не должно быть ask-user")
+    if ids[-1] != "memory-group":
+        sys.exit(f"JSON: у роли {role} memory-group не последний")
 
 json_path.parent.mkdir(parents=True, exist_ok=True)
 json_path.write_text(json.dumps(definitions, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

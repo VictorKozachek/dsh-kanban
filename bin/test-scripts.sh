@@ -1954,6 +1954,34 @@ if "$ROOT/bin/gen-role-presets.sh" --standard "$ROOT/test/fixtures/standard.patc
   else
     fail "потеряны !!js-условия"
   fi
+  if grep -q 'tool-subagent-list-agents' "$WORK/role-presets.patch.yml"; then
+    fail "list-agents не удалён пост-обработкой"
+  else
+    pass "list-agents удалён пост-обработкой"
+  fi
+  if [[ "$(grep -c 'id: memory-group' "$WORK/role-presets.patch.yml")" == "6" ]]; then
+    pass "memory-group добавлен во все роли"
+  else
+    fail "memory-group: $(grep -c 'id: memory-group' "$WORK/role-presets.patch.yml")"
+  fi
+  if [[ "$(grep -c 'mode: timed' "$WORK/role-presets.patch.yml")" == "3" ]]; then
+    pass "ask-user timed только у manager/dispatcher/analyst"
+  else
+    fail "ask-user timed: $(grep -c 'mode: timed' "$WORK/role-presets.patch.yml")"
+  fi
+  if "$ROOT/bin/gen-role-presets.sh" --standard "$ROOT/test/fixtures/standard.patch.yml" \
+       --personas "$ROOT/agent-presets" --out "$WORK/role-presets-2.patch.yml" \
+       --json "$WORK/role-presets-2.json" >/dev/null 2>&1; then
+    sum1="$(cksum "$WORK/role-presets.patch.yml" | awk '{print $1 ":" $2}')"
+    sum2="$(cksum "$WORK/role-presets-2.patch.yml" | awk '{print $1 ":" $2}')"
+    if [[ "$sum1" == "$sum2" ]]; then
+      pass "повторная генерация идемпотентна"
+    else
+      fail "генератор неидемпотентен: $sum1 vs $sum2"
+    fi
+  else
+    fail "повторная генерация упала"
+  fi
 else
   fail "генерация пресетов упала: $(cat "$WORK/out20")"
 fi
