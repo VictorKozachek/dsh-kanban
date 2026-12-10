@@ -24,6 +24,9 @@ echo "== словарь статусов (9 канонических, unknown_st
 echo "== BOARD.md: внешний kanban_sync, снапшот и дифф"
 "$NODE" "$ROOT/dsh-kanban/test/board-md.test.mjs"
 
+echo "== архив карточек (dropped → .kanban/archive, валидатор удаления)"
+"$NODE" "$ROOT/dsh-kanban/test/archive.test.mjs"
+
 echo "== рендер доски (регистрация в контексте, колонки, карточки)"
 "$NODE" "$ROOT/dsh-kanban/test/render.test.mjs"
 "$NODE" "$ROOT/dsh-kanban/test/watcher.test.mjs"

@@ -263,6 +263,9 @@ mode described in [KANBAN.md](KANBAN.md).
   `BOARD.md` together, by explicit paths only (no `git add -A`), so the tree stays clean. A snapshot in
   `.kanban/.sync/board-snapshot.json` lets the plugin show a diff and catch a wiped BOARD
   (`bin/doctor.sh` reports it), without ever writing the report itself.
+- **Cards are never deleted**: a dropped card moves to `.kanban/archive/<id>.md` with the reason
+  (`bin/task-archive.sh <id> --reason "…" [--replaced-by N]`), stays in git history, and
+  `bin/doctor.sh` fails if a card that existed in `HEAD` disappears without an archive record.
 - The **details panel** (click a card) shows the description, token breakdown, role/owner, the
   linked spec and all role comments.
 - **You move cards with the mouse only between `backlog` and `todo`** — by drag and drop or

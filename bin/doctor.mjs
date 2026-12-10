@@ -28,6 +28,7 @@ import {
   runBoardSync,
   snapshotWritable,
 } from "../dsh-kanban/lib/board-md.js";
+import { validateArchive } from "../dsh-kanban/lib/archive.js";
 
 const args = process.argv.slice(2);
 const asJson = args.includes("--json");
@@ -228,6 +229,41 @@ if (unknownStatuses.length > 0) {
     } else {
       add("ok", "BOARD", `kanban_sync --check: расхождений нет (${boardTool.path})`);
     }
+  }
+}
+
+/* --- 2d. Архив карточек: физическое удаление запрещено (ТЗ §5.5, #096) ----- */
+// Карточку можно снять только через `.kanban/archive/` (bin/task-archive.sh).
+// Сравниваем git-историю с диском: исчезнувшая из HEAD карточка без архивной
+// записи — физическое удаление, то есть потеря истории.
+{
+  const report = validateArchive(project);
+  if (!report.tasksKnown) {
+    add("ok", "архив", "git-история недоступна — физическое удаление карточек не проверяем");
+  } else if (report.deleted.length > 0) {
+    add(
+      "fail",
+      "архив",
+      `карточки удалены без архива: ${report.deleted.map((id) => `#${id}`).join(", ")}`,
+      'восстановите файл (git checkout HEAD -- .kanban/tasks/<id>.md) и снимите через bin/task-archive.sh <id> --reason "..."',
+    );
+  } else if (report.noReason.length > 0) {
+    add(
+      "warn",
+      "архив",
+      `в архивных записях нет причины или статуса dropped: ${report.noReason.map((id) => `#${id}`).join(", ")}`,
+      "допишите archive_reason и status: dropped в .kanban/archive/<id>.md",
+    );
+  } else {
+    add("ok", "архив", `архив в порядке: записей ${report.archived.length}, удалений без архива нет`);
+  }
+  if (report.untracked.length > 0) {
+    add(
+      "warn",
+      "архив (git)",
+      `архивные записи не в git: ${report.untracked.map((id) => `#${id}`).join(", ")}`,
+      "закоммитьте .kanban/archive/, иначе истории не останется",
+    );
   }
 }
 

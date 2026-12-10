@@ -2531,6 +2531,136 @@ else
   fail "worktree пересобрал BOARD"
 fi
 
+echo "== архив карточек: dropped → .kanban/archive (#096, ТЗ §5.5)"
+# Доска с внешним генератором BOARD: архив снимает карточку и пересобирает отчёт.
+make_archive_repo() {
+  local dir="$1"
+  mkdir -p "$dir/bin" "$dir/dsh-kanban/lib" "$dir/tools"
+  ( cd "$dir" &&
+    git init -q -b main . &&
+    git config user.email test@example.com &&
+    git config user.name test &&
+    printf 'worktrees/\n**/.kanban/.sync/\n**/.kanban/.locks/\n' > .gitignore &&
+    cp -p "$ROOT/bin/task-new.sh" "$ROOT/bin/task-move.sh" \
+      "$ROOT/bin/task-archive.sh" "$ROOT/bin/task-archive.mjs" \
+      "$ROOT/bin/board-refresh.sh" "$ROOT/bin/board-refresh.mjs" "$ROOT/bin/node.sh" \
+      "$ROOT/bin/task-usage.sh" bin/ &&
+    cp -p "$ROOT/dsh-kanban/lib/watcher-core.js" "$ROOT/dsh-kanban/lib/board-md.js" \
+      "$ROOT/dsh-kanban/lib/archive.js" dsh-kanban/lib/ &&
+    cp -p "$ROOT/dsh-kanban/test/fixtures/kanban_sync_stub.mjs" tools/kanban_sync.mjs &&
+    printf 'app\n' > app.txt &&
+    git add . && git commit -qm init )
+}
+
+archive_repo="$WORK/archive"
+make_archive_repo "$archive_repo"
+( cd "$archive_repo" && ./bin/task-new.sh "Снимаемая задача" --no-worktree >/dev/null 2>&1 )
+( cd "$archive_repo" && ./bin/task-new.sh "Соседняя задача" --no-worktree >/dev/null 2>&1 &&
+  git add .kanban/tasks/002.md && git commit -qm "card 002" )
+( cd "$archive_repo" && ./bin/task-move.sh 001 in-progress --owner sess-a --role worker --force >/dev/null 2>&1 )
+
+# Архив — только для dropped: живую карточку не снимаем.
+archive_code=0
+( cd "$archive_repo" && ./bin/task-archive.sh 001 --reason "не то" >"$WORK/arch1" 2>&1 ) || archive_code=$?
+if [[ "$archive_code" == "1" ]] && grep -q "архив — для dropped" "$WORK/arch1" && grep -q "task-move.sh 001 dropped" "$WORK/arch1"; then
+  pass "архив: карточку в работе не снимают, подсказка «сначала dropped»"
+else
+  fail "архив живой карточки: код $archive_code, $(cat "$WORK/arch1")"
+fi
+
+# Причина обязательна.
+archive_code=0
+( cd "$archive_repo" && ./bin/task-move.sh 001 dropped --note "дубль #002" >/dev/null 2>&1 &&
+  ./bin/task-archive.sh 001 >"$WORK/arch2" 2>&1 ) || archive_code=$?
+if [[ "$archive_code" == "2" ]] && grep -q -- "--reason" "$WORK/arch2"; then
+  pass "архив: без причины отказ с подсказкой"
+else
+  fail "архив без причины: код $archive_code, $(cat "$WORK/arch2")"
+fi
+
+# Снятие в архив: запись с причиной/заменой, карточка ушла с доски, всё в git.
+archive_code=0
+( cd "$archive_repo" && ./bin/task-archive.sh 001 --reason "дубль #002" --replaced-by 002 >"$WORK/arch3" 2>&1 ) || archive_code=$?
+if [[ "$archive_code" == "0" ]] &&
+   [[ -f "$archive_repo/.kanban/archive/001.md" ]] &&
+   [[ ! -f "$archive_repo/.kanban/tasks/001.md" ]] &&
+   [[ -d "$archive_repo/.kanban/tasks" ]]; then
+  pass "архив: карточка переехала в .kanban/archive/001.md, каталог карточек на месте"
+else
+  fail "архив: код $archive_code, $(tail -3 "$WORK/arch3")"
+fi
+archived_text="$(cat "$archive_repo/.kanban/archive/001.md")"
+if grep -q '^status: dropped' <<<"$archived_text" &&
+   grep -q '^archive_reason: дубль #002' <<<"$archived_text" &&
+   grep -q '^replaced_by: 002' <<<"$archived_text" &&
+   grep -q '^archived: ' <<<"$archived_text" &&
+   grep -q 'Архив: дубль #002 (заменена на #002)' <<<"$archived_text"; then
+  pass "архивная запись: статус, время, причина, ссылка на замену"
+else
+  fail "архивная запись: $(head -14 "$archive_repo/.kanban/archive/001.md")"
+fi
+if [[ -z "$(git -C "$archive_repo" status --porcelain)" ]] &&
+   git -C "$archive_repo" show --name-only --format= HEAD | grep -qx ".kanban/archive/001.md" &&
+   [[ -z "$(git -C "$archive_repo" ls-files -- .kanban/tasks/001.md)" ]]; then
+  pass "архив: один коммит (запись в архиве + удаление с доски), дерево чистое"
+else
+  fail "архив-коммит: $(git -C "$archive_repo" status --porcelain | head -3 | tr '\n' ' ')"
+fi
+history_commits="$(git -C "$archive_repo" log --follow --oneline -- .kanban/archive/001.md | wc -l | tr -d ' ')"
+if (( history_commits >= 2 )); then
+  pass "архив: git --follow показывает историю карточки ($history_commits коммита)"
+else
+  fail "история архива: коммитов $history_commits"
+fi
+if ( cd "$archive_repo" && ./bin/board-refresh.sh --check >"$WORK/arch4" 2>&1 ); then
+  pass "архив: BOARD пересобран без снятой карточки (--check = 0)"
+else
+  fail "BOARD после архива: $(tail -2 "$WORK/arch4")"
+fi
+
+# Повторный архив не перезаписывает историю.
+archive_code=0
+( cd "$archive_repo" && ./bin/task-archive.sh 001 --reason "ещё раз" >"$WORK/arch5" 2>&1 ) || archive_code=$?
+if [[ "$archive_code" == "1" ]] && grep -q "уже в архиве" "$WORK/arch5"; then
+  pass "архив: повторное снятие отвергается (история не перезаписывается)"
+else
+  fail "повторный архив: код $archive_code, $(cat "$WORK/arch5")"
+fi
+
+# --no-commit: запись и удаление остаются в дереве на ручной коммит.
+( cd "$archive_repo" && ./bin/task-move.sh 002 dropped --note "снята" >/dev/null 2>&1 &&
+  ./bin/task-archive.sh 002 --reason "снята" --no-commit >"$WORK/arch6" 2>&1 )
+if [[ -f "$archive_repo/.kanban/archive/002.md" ]] &&
+   [[ ! -f "$archive_repo/.kanban/tasks/002.md" ]] &&
+   [[ -n "$(git -C "$archive_repo" status --porcelain)" ]] &&
+   ! git -C "$archive_repo" show --name-only --format= HEAD | grep -qx ".kanban/archive/002.md"; then
+  pass "--no-commit: архив и удаление в дереве, но не в коммите"
+else
+  fail "--no-commit: $(git -C "$archive_repo" status --porcelain | head -3 | tr '\n' ' ')"
+fi
+( cd "$archive_repo" && git add -A && git commit -qm "kanban(002): archive" )
+
+# Валидатор: физическое удаление без архива — ошибка, архив её снимает.
+printf -- "---\nid: \"003\"\ntitle: Потерянная\nstatus: todo\n---\n" > "$archive_repo/.kanban/tasks/003.md"
+( cd "$archive_repo" && ./bin/board-refresh.sh >/dev/null 2>&1 &&
+  git add .kanban/tasks/003.md BOARD.md && git commit -qm "card 003" )
+rm -f "$archive_repo/.kanban/tasks/003.md"
+doctor_code=0
+"$ROOT/bin/doctor.sh" --project "$archive_repo" >"$WORK/arch7" 2>&1 || doctor_code=$?
+if [[ "$doctor_code" == "2" ]] && grep -q "удалены без архива: #003" "$WORK/arch7" && grep -q "task-archive.sh" "$WORK/arch7"; then
+  pass "валидатор: физическое удаление карточки — fail с подсказкой"
+else
+  fail "валидатор удаления: код $doctor_code, $(grep -A1 архив "$WORK/arch7" | head -2)"
+fi
+( cd "$archive_repo" && git checkout -q HEAD -- .kanban/tasks/003.md )
+doctor_code=0
+"$ROOT/bin/doctor.sh" --project "$archive_repo" >"$WORK/arch8" 2>&1 || doctor_code=$?
+if ! grep -q "удалены без архива" "$WORK/arch8"; then
+  pass "валидатор: восстановленная карточка больше не считается удалённой"
+else
+  fail "валидатор после восстановления: код $doctor_code, $(grep -A1 архив "$WORK/arch8" | head -2)"
+fi
+
 echo
 if (( failures == 0 )); then
   echo "scripts: все проверки прошли (оболочка: $("$SYS_BASH" --version | head -1))"

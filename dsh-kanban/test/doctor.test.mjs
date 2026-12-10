@@ -308,5 +308,84 @@ await check("доска в подкаталоге: инструмент в ко�
   assert.match(item.detail, /расхождений нет/, "инструмент из корня репозитория должен найтись");
 });
 
+console.log("== doctor: архив вместо удаления (#096, ТЗ §5.5)");
+
+/** Закоммитить всё в мире doctor-теста. */
+function commitWorld(world) {
+  const git = (...args) =>
+    spawnSync("git", ["-C", world.project, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  git("add", "-A");
+  git("commit", "-qm", "test fixture");
+}
+
+function writeArchive(world, id, { reason = "дубль", status = "dropped" } = {}) {
+  const dir = path.join(world.project, ".kanban", "archive");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, `${id}.md`),
+    [
+      "---",
+      `id: "${id}"`,
+      "title: Снятая карточка",
+      `status: ${status}`,
+      `archive_reason: ${reason}`,
+      "archived: 2026-01-02T12:00:00Z",
+      "---",
+      "",
+      "## Задача",
+      "Снята в архив.",
+      "",
+    ].join("\n"),
+  );
+}
+
+await check("физическое удаление карточки без архива — fail", async () => {
+  const world = makeWorld();
+  fs.rmSync(path.join(world.project, ".kanban", "tasks", "001.md"));
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "архив");
+  assert.ok(item, "нет проверки архива");
+  assert.equal(item.level, "fail", JSON.stringify(item));
+  assert.match(item.detail, /#001/);
+  assert.match(item.fix, /task-archive\.sh/);
+  assert.equal(status, 2);
+});
+
+await check("архивная запись с причиной закрывает удаление", async () => {
+  const world = makeWorld();
+  writeArchive(world, "001", { reason: "дубль #002" });
+  fs.rmSync(path.join(world.project, ".kanban", "tasks", "001.md"));
+  commitWorld(world);
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "архив");
+  assert.equal(item.level, "ok", JSON.stringify(item));
+  assert.match(item.detail, /записей 1/);
+  assert.equal(status, 0, JSON.stringify(report.checks.filter((entry) => entry.level !== "ok")));
+});
+
+await check("архив без причины — warn", async () => {
+  const world = makeWorld();
+  writeArchive(world, "001", { reason: "" });
+  fs.rmSync(path.join(world.project, ".kanban", "tasks", "001.md"));
+  commitWorld(world);
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "архив");
+  assert.equal(item.level, "warn", JSON.stringify(item));
+  assert.match(item.detail, /нет причины/);
+  assert.equal(status, 1);
+});
+
+await check("архив не в git — отдельное предупреждение", async () => {
+  const world = makeWorld();
+  // Карточка на месте, архивная запись появилась после коммита: untracked.
+  writeArchive(world, "900", { reason: "снята" });
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "архив (git)");
+  assert.ok(item, "нет проверки «архив (git)»");
+  assert.equal(item.level, "warn", JSON.stringify(item));
+  assert.match(item.detail, /#900/);
+  assert.equal(status, 1);
+});
+
 console.log(`\nвсего: ${passed} ok, ${failed} провал(ов)`);
 process.exit(failed > 0 ? 1 : 0);
