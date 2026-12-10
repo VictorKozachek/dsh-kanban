@@ -20,7 +20,14 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 
 import { parseCard, parseStatus, statusOptionsFromBoard } from "../dsh-kanban/lib/watcher-core.js";
-import { boardDiff, boardMetadata, findBoardSyncTool, readBoard, runBoardSync } from "../dsh-kanban/lib/board-md.js";
+import {
+  boardDiff,
+  boardMetadata,
+  findBoardSyncTool,
+  readBoard,
+  runBoardSync,
+  snapshotWritable,
+} from "../dsh-kanban/lib/board-md.js";
 
 const args = process.argv.slice(2);
 const asJson = args.includes("--json");
@@ -161,7 +168,7 @@ if (unknownStatuses.length > 0) {
 
 /* --- 2c. BOARD.md: внешний kanban_sync (ТЗ §5.3, #100) -------------------- */
 // Плагин BOARD не генерирует: источник — `tools/kanban_sync.py` проекта. Здесь
-// проверяем, что отчёт сходится с карточками (`--all --check`) и что его не
+// проверяем, что отчёт сходится с карточками (`--dir <доска> --check`) и что его не
 // затёрли руками (снапшот `.kanban/.sync/board-snapshot.json`).
 {
   const boardTool = findBoardSyncTool({ root: project, env: process.env });
@@ -208,6 +215,15 @@ if (unknownStatuses.length > 0) {
         "BOARD",
         `в BOARD нет владельцев карточек: ${meta.ownersMissing.slice(0, 3).join(", ")}`,
         "пересоберите отчёт: bin/board-refresh.sh",
+      );
+    } else if (!snapshotWritable(project)) {
+      // Снапшот — служебный файл; если `.kanban/.sync/` не в .gitignore, плагин
+      // его не пишет (иначе untracked-файл в дереве), и детект затирания молчит.
+      add(
+        "warn",
+        "BOARD",
+        "снапшот BOARD не пишется: .kanban/.sync/ не в .gitignore — детект затирания выключен",
+        "добавьте в .gitignore строку **/.kanban/.sync/ (для подкаталожных досок — обязательно)",
       );
     } else {
       add("ok", "BOARD", `kanban_sync --check: расхождений нет (${boardTool.path})`);

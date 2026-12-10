@@ -2,7 +2,7 @@
 # BOARD.md: пересборка внешним kanban_sync и сверка снапшотом (#100, ТЗ §5.3).
 #
 #   bin/board-refresh.sh                 # пересобрать BOARD и сверить
-#   bin/board-refresh.sh --check         # только сверка (kanban_sync --all --check)
+#   bin/board-refresh.sh --check         # только сверка (kanban_sync --dir <доска> --check)
 #   bin/board-refresh.sh --json          # машинный результат
 #   bin/board-refresh.sh --root DIR      # доска другого проекта
 #   bin/board-refresh.sh --tool PATH     # явный путь к kanban_sync

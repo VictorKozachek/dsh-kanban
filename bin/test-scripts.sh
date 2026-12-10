@@ -2439,6 +2439,38 @@ else
   fail "#104: подкаталожная доска: $(git -C "$board_layout" status --porcelain | head -3 | tr '\n' ' ')"
 fi
 
+# Неигнорируемый .kanban/.sync/: снапшот не пишется, дерево остаётся чистым.
+board_nosync="$WORK/board-nosync"
+make_board_repo "$board_nosync"
+printf 'worktrees/\n**/.kanban/.locks/\n' > "$board_nosync/.gitignore"
+( cd "$board_nosync" && git add .gitignore && git commit -qm "ignore: только worktrees и замки" )
+( cd "$board_nosync" && ./bin/task-new.sh "Без игнора снапшота" --no-worktree >/dev/null 2>&1 )
+if ( cd "$board_nosync" && ./bin/task-move.sh 001 in-progress --owner sess-n --role worker --force >"$WORK/board12" 2>&1 ) &&
+   [[ ! -d "$board_nosync/.kanban/.sync" ]] &&
+   [[ -z "$(git -C "$board_nosync" status --porcelain)" ]] &&
+   git -C "$board_nosync" show --name-only --format= HEAD | grep -qx ".kanban/tasks/001.md" &&
+   git -C "$board_nosync" show --name-only --format= HEAD | grep -qx "BOARD.md"; then
+  pass "#104: .kanban/.sync/ не в .gitignore — снапшот не пишется, дерево чистое, карточка+BOARD в коммите"
+else
+  fail "#104: неигнорируемый снапшот: $(tail -3 "$WORK/board12" 2>/dev/null); дерево: $(git -C "$board_nosync" status --porcelain | head -3 | tr '\n' ' ')"
+fi
+
+# BOARD.md, который проект игнорирует: отчёт пересобирается, но не коммитится.
+board_ignored="$WORK/board-ignored"
+make_board_repo "$board_ignored"
+printf 'BOARD.md\n' >> "$board_ignored/.gitignore"
+( cd "$board_ignored" && git add .gitignore && git commit -qm "ignore: BOARD.md" )
+( cd "$board_ignored" && ./bin/task-new.sh "BOARD в игноре" --no-worktree >/dev/null 2>&1 )
+if ( cd "$board_ignored" && ./bin/task-move.sh 001 in-progress --owner sess-o --role worker --force >"$WORK/board13" 2>&1 ) &&
+   grep -q "#001" "$board_ignored/BOARD.md" &&
+   [[ -z "$(git -C "$board_ignored" status --porcelain)" ]] &&
+   ! git -C "$board_ignored" show --name-only --format= HEAD | grep -qx "BOARD.md" &&
+   git -C "$board_ignored" show --name-only --format= HEAD | grep -qx ".kanban/tasks/001.md"; then
+  pass "#104: игнорируемый BOARD.md пересобран, но не коммитится; дерево чистое"
+else
+  fail "#104: игнорируемый BOARD: $(tail -3 "$WORK/board13" 2>/dev/null); дерево: $(git -C "$board_ignored" status --porcelain | head -3 | tr '\n' ' ')"
+fi
+
 # --no-board не запускает внешний инструмент.
 board_repo2="$WORK/board-noboard"
 make_board_repo "$board_repo2"

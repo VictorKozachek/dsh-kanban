@@ -52,6 +52,8 @@ function makeWorld({ broken = false } = {}) {
     fs.writeFileSync(path.join(project, "bin", name), "#!/bin/bash\n");
   }
   fs.writeFileSync(path.join(project, "AGENTS.md"), "# правила\n");
+  // Как после bin/kanban-init.sh: служебные файлы доски не должны пачкать дерево.
+  fs.writeFileSync(path.join(project, ".gitignore"), "worktrees/\n**/.kanban/.sync/\n**/.kanban/.locks/\n");
   fs.writeFileSync(path.join(project, ".kanban", ".watcher-roles.json"), JSON.stringify({ worker: UUID }));
   const git = (...args) =>
     spawnSync("git", ["-C", project, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -264,6 +266,18 @@ await check("метка «.» корневой доски — норма, а «B
   assert.equal(item.level, "warn", JSON.stringify(item));
   assert.match(item.detail, /заголовок BOARD пуст/);
   assert.equal(status, 1, "пустой заголовок — предупреждение, а не ошибка");
+});
+
+await check("неигнорируемый .kanban/.sync/ — warn: детект затирания выключен", async () => {
+  const world = makeWorld();
+  addSyncTool(world);
+  fs.writeFileSync(path.join(world.project, ".gitignore"), "worktrees/\n");
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "BOARD");
+  assert.equal(item.level, "warn", JSON.stringify(item));
+  assert.match(item.detail, /снапшот BOARD не пишется/);
+  assert.match(item.fix, /\*\*\/\.kanban\/\.sync\//);
+  assert.equal(status, 1);
 });
 
 await check("доска в подкаталоге: инструмент в корне репозитория виден doctor", async () => {

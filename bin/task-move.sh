@@ -542,12 +542,10 @@ refresh_board() {
   # Старый проект без обновлённого bin/: просто некому пересобирать BOARD.
   [[ -f "$ROOT/bin/board-refresh.mjs" ]] || return 0
   # Замок доски уже держит этот вызов task-move, поэтому --no-lock.
-  # Снапшот — служебный файл: если проект его не игнорирует, не пишем, чтобы не
-  # оставлять грязное дерево (иначе оно всплывёт в коммите или у task-commit).
-  # Флаг — строкой, а не массивом: пустой массив под `set -u` в bash 3.2 падает.
-  local snapshot_flag=""
-  git -C "$ROOT" check-ignore -q -- ".kanban/.sync/board-snapshot.json" 2>/dev/null || snapshot_flag="--no-snapshot"
-  output="$("$node" "$ROOT/bin/board-refresh.mjs" --root "$ROOT" --no-lock --quiet ${snapshot_flag:+"$snapshot_flag"} 2>&1)" || code=$?
+  # Снапшот пишет сам `board-refresh` — и только если `.kanban/.sync/` в
+  # `.gitignore` (проверка в `dsh-kanban/lib/board-md.js`, одна на move/CLI/кнопку):
+  # иначе служебный файл оставил бы грязное дерево.
+  output="$("$node" "$ROOT/bin/board-refresh.mjs" --root "$ROOT" --no-lock --quiet 2>&1)" || code=$?
   if (( code != 0 )); then
     echo "предупреждение: BOARD.md не пересобран (код $code): ${output:-нет вывода}" >&2
   else

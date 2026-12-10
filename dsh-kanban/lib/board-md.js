@@ -277,6 +277,44 @@ export function snapshotPath(root) {
   return path.join(String(root), SNAPSHOT_RELATIVE);
 }
 
+/**
+ * Можно ли писать снапшот в доску, не оставляя грязное дерево.
+ *
+ * Снапшот — служебный файл, и `.kanban/.sync/` обычно в `.gitignore`. Но бывает
+ * иначе (aif-project: подкаталожные доски, `**`-шаблона в игноре нет) — тогда писать
+ * туда нельзя: untracked-файл всплывёт в `git status` и в коммитах. Проверка
+ * живёт здесь, в одном месте, чтобы `task-move`, CLI и кнопка BOARD вели себя
+ * одинаково. Вне git-репозитория дерева нет — писать можно.
+ *
+ * @param root - корень доски.
+ * @returns `true` — путь снапшота игнорируется (или репозитория нет).
+ */
+export function snapshotWritable(root) {
+  const dir = canonicalPath(String(root ?? "."));
+  let insideGit = false;
+  try {
+    const probe = spawnSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], {
+      encoding: "utf8",
+      timeout: 5000,
+      windowsHide: true,
+    });
+    insideGit = probe.status === 0 && String(probe.stdout ?? "").trim() === "true";
+  } catch {
+    insideGit = false;
+  }
+  if (!insideGit) return true;
+  try {
+    const ignored = spawnSync("git", ["-C", dir, "check-ignore", "-q", "--", SNAPSHOT_RELATIVE], {
+      encoding: "utf8",
+      timeout: 5000,
+      windowsHide: true,
+    });
+    return ignored.status === 0;
+  } catch {
+    return false;
+  }
+}
+
 /** Прочитать снапшот BOARD (нет/битый — `null`). */
 export function readSnapshot(root) {
   try {
@@ -469,13 +507,22 @@ export async function syncBoard({
 
   const run = await runBoardSync({ root: boardRoot, tool, mode, timeoutMs, signal, env });
   let snapshot = null;
+  let snapshotSkipped = "";
   if (mode === "refresh" && run.ok) {
     const text = readBoard(boardRoot);
-    if (text !== null && keepSnapshot) {
-      try {
-        snapshot = writeSnapshot(boardRoot, { text, tool, command: run.command, mode });
-      } catch {
-        /* снапшот — вспомогательная вещь; без него жить можно */
+    if (text !== null) {
+      if (!keepSnapshot) {
+        snapshotSkipped = "disabled";
+      } else if (!snapshotWritable(boardRoot)) {
+        // Путь не в .gitignore: снапшот оставил бы untracked-файл в дереве.
+        snapshotSkipped = "path-not-ignored";
+      } else {
+        try {
+          snapshot = writeSnapshot(boardRoot, { text, tool, command: run.command, mode });
+        } catch {
+          /* снапшот — вспомогательная вещь; без него жить можно */
+          snapshotSkipped = "write-failed";
+        }
       }
     }
   }
@@ -497,6 +544,9 @@ export async function syncBoard({
   if (metadata.ownersMissing.length > 0 && run.ok) {
     parts.push(`владельцы не попали в BOARD: ${metadata.ownersMissing.slice(0, 3).join(", ")}`);
   }
+  if (snapshotSkipped === "path-not-ignored") {
+    parts.push("снапшот не пишется: .kanban/.sync/ не в .gitignore (добавьте **/.kanban/.sync/)");
+  }
   if (diff.available && diff.changed) {
     parts.push(`снапшот расходится: −${diff.removed} / +${diff.added} строк${diff.wiped ? " (BOARD затёрт)" : ""}`);
   }
@@ -515,6 +565,7 @@ export async function syncBoard({
     diff,
     metadata,
     snapshot: snapshot ? { at: snapshot.at, hash: snapshot.hash, size: snapshot.size } : null,
+    snapshotSkipped,
     message: parts.filter(Boolean).join("; "),
   };
 }

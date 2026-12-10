@@ -113,7 +113,10 @@ else
     {
       printf '\n# Доска kanban: служебное состояние и рабочие деревья задач.\n'
       printf '.kanban/.watcher-state.json\n.kanban/.watcher-roles.json\n'
-      printf '.kanban/.lock\n.kanban/.watcher-pending.json\n.kanban/.watcher-resume.json\n.kanban/.watcher-stale.json\n.kanban/.locks/\n.kanban/.sync/\n.kanban/.workers.json\n.kanban/worktrees.json\n'
+      printf '.kanban/.lock\n.kanban/.watcher-pending.json\n.kanban/.watcher-resume.json\n.kanban/.watcher-stale.json\n'
+      # `**` — чтобы игнор работал и у подкаталожных досок (aif-project: backend, backend/bff, …).
+      printf '**/.kanban/.locks/\n**/.kanban/.sync/\n'
+      printf '.kanban/.workers.json\n.kanban/worktrees.json\n'
       printf 'worktrees/\n.worktrees/\n'
     } >> "$TARGET/.gitignore"
     if [[ ! -s "$TARGET/.gitignore" ]]; then :; fi

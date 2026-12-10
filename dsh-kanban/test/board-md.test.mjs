@@ -6,7 +6,8 @@
  *     (в доске или у старших каталогов до git-корня — как в aif-project),
  *     зовёт его (`--dir`, `--dir --check`) и показывает результат;
  *   - снапшот после пересборки позволяет увидеть затирание (дифф строк);
- *   - потерянный заголовок «BOARD — .» и пропавшие владельцы видны;
+ *   - «# BOARD — .» — нормальный вывод инструмента, а не потеря заголовка;
+ *     пустой заголовок и пропавшие владельцы видны, но не приговор;
  *   - инструмента нет — это норма (BOARD проектом не ведётся), а не поломка.
  *
  * Запуск: node dsh-kanban/test/board-md.test.mjs
@@ -29,6 +30,7 @@ import {
   readSnapshot,
   runBoardSync,
   snapshotPath,
+  snapshotWritable,
   syncBoard,
   toolSearchRoots,
   writeSnapshot,
@@ -56,14 +58,15 @@ const STUB = path.resolve(import.meta.dirname, "fixtures", "kanban_sync_stub.mjs
  * `layout: "repo"` повторяет aif-project: инструмент в корне репозитория, а
  * доска — подкаталог (`boardDir`), и BOARD.md лежит в этом подкаталоге.
  */
-function makeBoard({ tool = true, cards = true, layout = "flat", boardDir = "backend" } = {}) {
+function makeBoard({ tool = true, cards = true, layout = "flat", boardDir = "backend", git = false, ignore = "" } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-board-md-"));
   const board = layout === "repo" ? path.join(root, boardDir) : root;
-  if (layout === "repo") {
+  if (layout === "repo" || git) {
     fs.mkdirSync(board, { recursive: true });
     // Поиск инструмента идёт вверх до корня git-репозитория — фикстура должна
     // быть репозиторием, как настоящая доска aif-project.
     spawnSync("git", ["-C", root, "init", "-q"], { encoding: "utf8" });
+    if (ignore !== "") fs.writeFileSync(path.join(board, ".gitignore"), ignore + "\n");
   }
   fs.mkdirSync(path.join(board, ".kanban", "tasks"), { recursive: true });
   if (cards) {
@@ -115,7 +118,8 @@ await check("инструмент ищется в типовом месте, а 
 });
 
 await check("раскладка aif-project: инструмент в корне репозитория, доска — подкаталог", async () => {
-  const board = makeBoard({ layout: "repo" });
+  // Игнор `.kanban/.sync/` — как в проекте, который провижинил kanban-init.
+  const board = makeBoard({ layout: "repo", ignore: "**/.kanban/.sync/" });
   assert.equal(path.basename(board), "backend");
   const roots = toolSearchRoots(board);
   assert.equal(roots[0], fs.realpathSync(board), "поиск начинается с самой доски");
@@ -243,6 +247,32 @@ await check("дифф: совпадение, правка и затирание"
   const gone = boardDiff(root);
   assert.equal(gone.present, false);
   assert.equal(gone.wiped, true);
+});
+
+await check("снапшот пишется только там, где .kanban/.sync/ в .gitignore", async () => {
+  // Вне git дерева нет — писать можно.
+  assert.equal(snapshotWritable(makeBoard({ git: false })), true);
+
+  // Репозиторий с игнором `.kanban/.sync/` — можно.
+  const ignoredRepo = makeBoard({ git: true, ignore: "**/.kanban/.sync/" });
+  assert.equal(snapshotWritable(ignoredRepo), true);
+
+  // Репозиторий без игнора (как aif-project у подкаталожных досок) — нельзя:
+  // untracked-файл в дереве. Снапшот не пишется, результат честно говорит почему.
+  const dirtyRepo = makeBoard({ git: true });
+  assert.equal(snapshotWritable(dirtyRepo), false);
+  const outcome = await syncBoard({ root: dirtyRepo, env: {} });
+  assert.equal(outcome.ok, true, outcome.message);
+  assert.equal(outcome.snapshot, null, "снапшот не должен писаться в неигнорируемый путь");
+  assert.equal(outcome.snapshotSkipped, "path-not-ignored");
+  assert.match(outcome.message, /не в \.gitignore/);
+  assert.equal(fs.existsSync(path.join(dirtyRepo, ".kanban", ".sync")), false, "каталог снапшота не создаётся");
+  assert.equal(readBoard(dirtyRepo) !== null, true, "BOARD при этом пересобран");
+
+  // Явное отключение снапшота тоже видно в результате.
+  const disabled = await syncBoard({ root: ignoredRepo, env: {}, writeSnapshot: false });
+  assert.equal(disabled.snapshotSkipped, "disabled");
+  assert.equal(fs.existsSync(path.join(ignoredRepo, ".kanban", ".sync")), false);
 });
 
 await check("дифф без снапшота честно говорит, что сравнивать не с чем", async () => {

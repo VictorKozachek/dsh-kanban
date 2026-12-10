@@ -3,7 +3,7 @@
  * BOARD.md: пересборка внешним `kanban_sync` и сверка снапшотом (#100, ТЗ §5.3).
  *
  *   bin/board-refresh.sh                     # пересобрать BOARD и сверить
- *   bin/board-refresh.sh --check             # только сверка (kanban_sync --all --check)
+ *   bin/board-refresh.sh --check             # только сверка (kanban_sync --dir <доска> --check)
  *   bin/board-refresh.sh --json              # машинный результат
  *   bin/board-refresh.sh --root DIR          # доска другого проекта
  *   bin/board-refresh.sh --tool PATH         # явный путь к внешнему sync
@@ -72,7 +72,7 @@ for (let index = 0; index < args.length; index += 1) {
     console.log("BOARD.md: пересборка внешним kanban_sync и сверка снапшотом.");
     console.log("");
     console.log("  bin/board-refresh.sh                 # пересобрать и сверить");
-    console.log("  bin/board-refresh.sh --check         # только сверка (--all --check)");
+    console.log("  bin/board-refresh.sh --check         # только сверка (--dir <доска> --check)");
     console.log("  bin/board-refresh.sh --json          # машинный результат");
     console.log("  bin/board-refresh.sh --root DIR      # доска другого проекта");
     console.log("  bin/board-refresh.sh --tool PATH     # явный путь к kanban_sync");
@@ -145,6 +145,10 @@ if (asJson) {
       `снапшот: ${diff.snapshotAt || "?"} · было ${diff.snapshotLines} строк, сейчас ${diff.present ? diff.lines : 0}` +
         (diff.changed ? ` · расходится (−${diff.removed} / +${diff.added})` : " · совпадает"),
     );
+  } else if (outcome.snapshotSkipped === "path-not-ignored") {
+    console.log("снапшот: пропущен — .kanban/.sync/ не в .gitignore (добавьте **/.kanban/.sync/)");
+  } else if (outcome.snapshotSkipped === "disabled") {
+    console.log("снапшот: отключён (--no-snapshot)");
   } else {
     console.log("снапшот: ещё не снят (появится после первой пересборки)");
   }
