@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { sessionCwdFromContext } from "./card-actions.js";
-import { parseCard } from "./watcher-core.js";
+import { parseCard, parseStatus, statusOptionsFromBoard } from "./watcher-core.js";
 import { markRemoteMethod } from "./card-actions.js";
 
 export const SERVICE_KEY = "kanbanBoard";
@@ -20,6 +20,35 @@ function parseFile(file) {
   } catch {
     return null;
   }
+}
+
+/** Флаг `allow_legacy_status_aliases` из `.kanban/board.json` (default true). */
+function statusOptions(root) {
+  try {
+    return statusOptionsFromBoard(JSON.parse(fs.readFileSync(path.join(root, ".kanban", "board.json"), "utf8")));
+  } catch {
+    return statusOptionsFromBoard(null);
+  }
+}
+
+/**
+ * Привести статус к закрытому словарю: неизвестный — `statusError`, а не `todo`;
+ * легаси-синоним `review` — `statusWarning` (та же логика, что у сторожа и клиента).
+ */
+function withStatus(card, options) {
+  if (!card || card.broken) return card;
+  card.rawStatus = card.status ?? "";
+  try {
+    const parsed = parseStatus(card.status, options);
+    card.status = parsed.status;
+    if (parsed.warning) card.statusWarning = parsed.warning;
+  } catch (error) {
+    if (error.code !== "unknown_status") throw error;
+    card.status = "";
+    card.unknownStatus = error.raw;
+    card.statusError = { code: "unknown_status", message: error.message, raw: error.raw, hint: error.hint || "" };
+  }
+  return card;
 }
 
 /** Тело карточки: description/comments — тот же формат, что у клиента. */
@@ -78,17 +107,20 @@ class BoardService {
     const cwd = await this.options.resolveSessionCwd(sessionId);
     if (!cwd) return { ok: false, error: "session cwd unavailable" };
     const byId = new Map();
+    const problems = [];
+    const options = statusOptions(cwd);
     let names = [];
     try { names = fs.readdirSync(path.join(cwd, ".kanban", "tasks")); } catch { names = []; }
     for (const name of names) {
       if (!name.endsWith(".md") || name.toLowerCase() === "readme.md") continue;
       let text;
       try { text = fs.readFileSync(path.join(cwd, ".kanban", "tasks", name), "utf8"); } catch { continue; }
-      const card = enrich(parseCard(text), text);
+      const card = enrich(withStatus(parseCard(text), options), text);
       if (card.broken) continue;
       card.key = name;
       card.file = `.kanban/tasks/${name}`;
       card.source = "main";
+      if (card.statusError) problems.push(`${name}: ${card.statusError.message}`);
       byId.set(String(card.id), card);
     }
     for (const root of [path.join(cwd, "worktrees"), path.join(cwd, ".worktrees")]) {
@@ -98,17 +130,18 @@ class BoardService {
         const file = path.join(root, name, ".kanban", "tasks", `${name}.md`);
         const parsed = parseFile(file);
         if (!parsed) continue;
-        const card = enrich(parseCard(parsed.text), parsed.text);
+        const card = enrich(withStatus(parseCard(parsed.text), options), parsed.text);
         if (card.broken) continue;
         card.key = `${card.id}.md`;
         card.file = `worktrees/${name}/.kanban/tasks/${card.id}.md`;
         card.source = "worktree";
+        if (card.statusError) problems.push(`worktrees/${name}/.kanban/tasks/${card.id}.md: ${card.statusError.message}`);
         const existing = byId.get(String(card.id));
         if (!existing || String(card.updated || "") >= String(existing.updated || "")) byId.set(String(card.id), card);
       }
     }
     const cards = [...byId.values()].sort((a, b) => String(a.id).localeCompare(String(b.id), "ru"));
-    return { ok: true, value: { cards, problems: [], truncated: false } };
+    return { ok: true, value: { cards, problems, truncated: false } };
   }
 }
 

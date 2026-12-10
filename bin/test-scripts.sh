@@ -1530,18 +1530,25 @@ if "$ROOT/bin/board-status.sh" --help >"$WORK/out63" 2>&1 && grep -q "bin/board-
 else
   fail "справка: $(head -1 "$WORK/out63")"
 fi
-# Доска терпима к статусам: дамп обязан показывать те же колонки.
+# Доска терпима к записи статуса: пробелы и регистр приводятся, а неизвестный
+# статус (wip) — ошибка unknown_status (#094), а не «молча in-progress».
 printf -- "---\nid: \"003\"\nstatus: \"ready \"\ntitle: Пробельный статус\n---\n" > "$dump_repo/.kanban/tasks/003.md"
-printf -- "---\nid: \"004\"\nstatus: wip\ntitle: Синоним\n---\n" > "$dump_repo/.kanban/tasks/004.md"
+printf -- "---\nid: \"004\"\nstatus: wip\ntitle: Неизвестный статус\n---\n" > "$dump_repo/.kanban/tasks/004.md"
 if "$ROOT/bin/board-status.sh" --root "$dump_repo" --json >"$WORK/out64" 2>&1; then
-  columns="$("$ROOT/bin/node.sh" -e "const d=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));const m={};for(const c of d.cards)m[c.id]=c.status;console.log([m['003'],m['004']].join(','))" "$WORK/out64")"
-  if [[ "$columns" == "ready,in-progress" ]]; then
-    pass "дамп нормализует статус как доска (ready с пробелом, wip)"
+  columns="$("$ROOT/bin/node.sh" -e "const d=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));const m={};for(const c of d.cards)m[c.id]={s:c.status,u:c.unknownStatus||''};console.log([m['003'].s,m['004'].s,m['004'].u].join(','))" "$WORK/out64")"
+  if [[ "$columns" == "ready,,wip" ]]; then
+    pass "дамп приводит запись статуса и отдаёт неизвестный как unknown_status"
   else
     fail "колонки: $columns"
   fi
 else
   fail "json упал: $(head -1 "$WORK/out64")"
+fi
+if "$ROOT/bin/board-status.sh" --root "$dump_repo" >"$WORK/out64b" 2>&1 &&
+   grep -q "unknown_status" "$WORK/out64b" && grep -q "«wip»" "$WORK/out64b"; then
+  pass "дамп печатает unknown_status с самим значением"
+else
+  fail "unknown в дампе: $(grep -i unknown "$WORK/out64b" || head -3 "$WORK/out64b")"
 fi
 code=0
 "$ROOT/bin/board-status.sh" --root --json >"$WORK/out65" 2>&1 || code=$?
@@ -2221,6 +2228,81 @@ if DSH_HOME="$kanban_home" PATH="/usr/bin:/bin" "$ROOT/bin/install-kanban.sh" de
   pass "повторная установка идемпотентна"
 else
   fail "повторный запуск: $(cat "$WORK/out18")"
+fi
+
+echo "== закрытый словарь статусов (#094, ТЗ §5.2)"
+dict_repo="$WORK/dict"
+make_repo "$dict_repo"
+( cd "$dict_repo" && ./bin/task-new.sh "Словарь" --owner sess-dict >/dev/null 2>&1 )
+dict_card="$dict_repo/worktrees/001/.kanban/tasks/001.md"
+( cd "$dict_repo/worktrees/001" && ./bin/task-move.sh 001 in-progress --owner sess-dict --role worker >/dev/null 2>&1 )
+
+# Неизвестный статус в аргументе — ошибка с кодом и подсказкой, а не молчание.
+dict_code=0
+( cd "$dict_repo/worktrees/001" && ./bin/task-move.sh 001 wip >"$WORK/dict1" 2>&1 ) || dict_code=$?
+if [[ "$dict_code" == "2" ]] && grep -q "unknown_status" "$WORK/dict1" && grep -q "dropped" "$WORK/dict1"; then
+  pass "task-move: неизвестный статус — unknown_status с подсказкой по словарю"
+else
+  fail "неизвестный статус: код $dict_code, $(cat "$WORK/dict1")"
+fi
+if [[ "$(grep -m1 '^status:' "$dict_card")" == "status: in-progress" ]]; then
+  pass "task-move: отвергнутый переход не тронул карточку"
+else
+  fail "карточка изменилась: $(grep -m1 '^status:' "$dict_card")"
+fi
+
+# Легаси-синоним review: принимается как in-review, но с предупреждением.
+if ( cd "$dict_repo/worktrees/001" && ./bin/task-move.sh 001 review --role worker >"$WORK/dict2" 2>&1 ) &&
+   grep -q "legacy_status_alias" "$WORK/dict2" &&
+   grep -q "^status: in-review" "$dict_card"; then
+  pass "task-move: review → in-review с предупреждением legacy_status_alias"
+else
+  fail "review: код $?, $(cat "$WORK/dict2"), $(grep -m1 '^status:' "$dict_card")"
+fi
+
+# Флаг allow_legacy_status_aliases:false в board.json выключает приём синонима.
+( cd "$dict_repo/worktrees/001" && ./bin/task-move.sh 001 in-progress --role reviewer >/dev/null 2>&1 )
+# Флаг читается из доски того каталога, где запущен task-move: в работе это worktree.
+printf '{"allow_legacy_status_aliases": false}\n' > "$dict_repo/worktrees/001/.kanban/board.json"
+dict_code=0
+( cd "$dict_repo/worktrees/001" && ./bin/task-move.sh 001 review >"$WORK/dict3" 2>&1 ) || dict_code=$?
+if [[ "$dict_code" == "2" ]] && grep -q "unknown_status" "$WORK/dict3" && grep -q "allow_legacy_status_aliases" "$WORK/dict3"; then
+  pass "task-move: с выключенным флагом review — unknown_status"
+else
+  fail "флаг алиасов: код $dict_code, $(cat "$WORK/dict3")"
+fi
+rm -f "$dict_repo/worktrees/001/.kanban/board.json"
+
+# Карточка с неизвестным статусом: переход отвергается, пока статус не поправят.
+awk '{ if ($0 == "status: in-progress") print "status: wip"; else print }' "$dict_card" > "$dict_card.tmp" &&
+  mv "$dict_card.tmp" "$dict_card"
+dict_code=0
+( cd "$dict_repo/worktrees/001" && ./bin/task-move.sh 001 in-review --no-commit >"$WORK/dict4" 2>&1 ) || dict_code=$?
+if [[ "$dict_code" == "2" ]] && grep -q "unknown_status" "$WORK/dict4" && grep -q "исправьте status" "$WORK/dict4"; then
+  pass "task-move: карточка с неизвестным статусом отвергается с подсказкой"
+else
+  fail "карточка с wip: код $dict_code, $(cat "$WORK/dict4")"
+fi
+if ( cd "$dict_repo/worktrees/001" && ./bin/task-move.sh 001 in-review --force --no-commit >"$WORK/dict5" 2>&1 ) &&
+   grep -q "^status: in-review" "$dict_card"; then
+  pass "task-move: --force оставляет развязку для карточки с неизвестным статусом"
+else
+  fail "force: код $?, $(cat "$WORK/dict5"), $(grep -m1 '^status:' "$dict_card")"
+fi
+
+# dropped — канонический терминальный статус: карточку можно снять.
+( cd "$dict_repo/worktrees/001" && ./bin/task-move.sh 001 dropped --no-commit >"$WORK/dict6" 2>&1 )
+if grep -q "^status: dropped" "$dict_card"; then
+  pass "task-move: dropped — канонический статус"
+else
+  fail "dropped: $(cat "$WORK/dict6" 2>/dev/null), $(grep -m1 '^status:' "$dict_card")"
+fi
+dict_code=0
+( cd "$dict_repo/worktrees/001" && ./bin/task-move.sh 001 in-progress >"$WORK/dict7" 2>&1 ) || dict_code=$?
+if [[ "$dict_code" == "3" ]] && grep -q "недопустимый переход" "$WORK/dict7"; then
+  pass "task-move: dropped терминален — назад только осознанно"
+else
+  fail "dropped → in-progress: код $dict_code, $(cat "$WORK/dict7")"
 fi
 
 echo

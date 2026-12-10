@@ -7,10 +7,14 @@
 #                                  [--tokens auto|N] [--branch ВЕТКА]
 #                                  [--worktree ПУТЬ] [--no-commit] [--force]
 #
-# Статусы: backlog | todo | in-progress | in-review | testing | ready | merged | blocked
+# Статусы: backlog | todo | in-progress | in-review | testing | ready | merged | blocked | dropped
+#
+# Словарь закрыт (ТЗ §5.2): неизвестный статус — ошибка `unknown_status` с подсказкой.
+# Легаси-синоним `review` принимается как in-review с предупреждением, пока в
+# `.kanban/board.json` не выключен флаг `allow_legacy_status_aliases` (default true до 1.0).
 #
 # Разрешённые переходы (протокол — в AGENTS.md):
-#   backlog     → todo | blocked            асайн (с --owner) или «упёрлась до выдачи»
+#   backlog     → todo | blocked | dropped  асайн (с --owner) или «упёрлась до выдачи»
 #   todo        → in-progress               исполнитель берёт задачу
 #   todo        → backlog                   возврат в очередь: задача ещё не выдана
 #   in-progress → in-review                 работа сдана на код-ревью
@@ -20,6 +24,7 @@
 #                                            merged — только bin/task-commit.sh
 #   backlog|todo|in-progress|in-review|testing|ready → blocked  нужен человек
 #   blocked     → in-progress               развязка получена
+#   любой (кроме merged/dropped) → dropped  снять карточку в архив (#096)
 #   любой       → тот же статус             повторная запись полей
 # Недопустимый переход отвергается; --force выполняет его молча.
 #
@@ -34,21 +39,24 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TASKS_DIR="$ROOT/.kanban/tasks"
-STATUSES=(backlog todo in-progress in-review testing ready merged blocked)
+STATUSES=(backlog todo in-progress in-review testing ready merged blocked dropped)
 
 # Какие переходы разрешает протокол (см. AGENTS.md). Повторная запись того же
 # статуса разрешена всегда: так обновляют owner и note, не двигая карточку.
 allowed_targets() {
   case "$1" in
-    "" | todo) printf '%s' "in-progress, backlog, blocked" ;;
-    backlog) printf '%s' "todo, blocked" ;;
-    in-progress) printf '%s' "in-review, blocked" ;;
-    in-review) printf '%s' "in-progress, testing, blocked" ;;
-    testing) printf '%s' "ready, in-progress, blocked" ;;
-    ready) printf '%s' "in-progress, blocked" ;;
+    "" | todo) printf '%s' "in-progress, backlog, blocked, dropped" ;;
+    backlog) printf '%s' "todo, blocked, dropped" ;;
+    in-progress) printf '%s' "in-review, blocked, dropped" ;;
+    in-review) printf '%s' "in-progress, testing, blocked, dropped" ;;
+    testing) printf '%s' "ready, in-progress, blocked, dropped" ;;
+    ready) printf '%s' "in-progress, blocked, dropped" ;;
     merged) printf '%s' "—" ;;
-    blocked) printf '%s' "in-progress" ;;
-    *) printf '%s' "in-progress, in-review, testing, ready, merged, blocked" ;;
+    blocked) printf '%s' "in-progress, dropped" ;;
+    # `dropped` — терминальный статус (#096): снять карточку можно из любого
+    # рабочего состояния, вернуть в работу — только осознанно (--force).
+    dropped) printf '%s' "—" ;;
+    *) printf '%s' "in-progress, in-review, testing, ready, merged, blocked, dropped" ;;
   esac
 }
 
@@ -75,10 +83,57 @@ if [[ $# -lt 2 ]]; then usage >&2; exit 2; fi
 id="${1#\#}"; shift
 status="$1"; shift
 
-case " ${STATUSES[*]} " in
-  *" $status "*) ;;
-  *) echo "неизвестный статус: $status (допустимо: ${STATUSES[*]})" >&2; exit 2 ;;
-esac
+# Легаси-синоним (`review`) разрешён, пока не выключен флаг в `.kanban/board.json`.
+allow_legacy_aliases() {
+  python3 - "$ROOT/.kanban/board.json" <<'PY'
+import json
+import sys
+
+try:
+    value = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("1")
+    raise SystemExit(0)
+if not isinstance(value, dict):
+    print("1")
+    raise SystemExit(0)
+flag = value.get("allow_legacy_status_aliases", value.get("allowLegacyStatusAliases", True))
+print("1" if flag is not False else "0")
+PY
+}
+
+# Приведение записи к канону: регистр, пробелы и подчёркивания — не статусы.
+status_canon() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]_' '-' | sed -e 's/^-//' -e 's/-$//'
+}
+
+# Канонический статус из произвольной записи; печатает его в stdout.
+# Код 2 — статус вне закрытого словаря (сообщение `unknown_status` уже в stderr).
+resolve_status() {
+  local raw="$1" context="$2" canon
+  canon="$(status_canon "$raw")"
+  # Пустой статус — не «неизвестный»: у карточки его просто ещё нет.
+  if [[ -z "$canon" ]]; then printf '%s' "todo"; return 0; fi
+  case " ${STATUSES[*]} " in
+    *" $canon "*) printf '%s' "$canon"; return 0 ;;
+  esac
+  if [[ "$canon" == "review" ]]; then
+    if [[ "$(allow_legacy_aliases)" == "1" ]]; then
+      echo "legacy_status_alias: $context: статус «${raw}» принят как in-review — впишите канонический (флаг allow_legacy_status_aliases, default true до 1.0)" >&2
+      printf '%s' "in-review"
+      return 0
+    fi
+    echo "unknown_status: $context: «${raw}» — легаси-синоним «in-review», его приём выключен (allow_legacy_status_aliases: false)" >&2
+    return 2
+  fi
+  echo "unknown_status: $context: «${raw}» не из закрытого словаря" >&2
+  echo "допустимо: ${STATUSES[*]}" >&2
+  return 2
+}
+
+if ! status="$(resolve_status "$status" "аргумент команды")"; then
+  exit 2
+fi
 
 OWNER=""; ROLE=""; NOTE=""; TOKENS=""; BRANCH=""; WORKTREE=""; DO_COMMIT=1; FORCE=0
 while [[ $# -gt 0 ]]; do
@@ -121,7 +176,21 @@ current_status() {
        }' "$card"
 }
 
-current="$(current_status)"
+current_raw="$(current_status)"
+current=""
+# Закрытый словарь действует и на запись в карточке: карточка с неизвестным
+# статусом — ошибка (ТЗ §5.2), а не «молча backlog». --force оставляет развязку.
+if [[ -n "$current_raw" ]]; then
+  if (( FORCE == 0 )); then
+    if ! current="$(resolve_status "$current_raw" "карточка $id")"; then
+      echo "исправьте status в карточке: $card" >&2
+      echo "переход не выполнен; осознанный обход: --force" >&2
+      exit 2
+    fi
+  else
+    current="$current_raw"
+  fi
+fi
 
 # Значение поля front matter (первый блок между `---`).
 field_of() {

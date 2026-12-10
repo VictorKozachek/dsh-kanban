@@ -44,7 +44,7 @@ assert.ok(Array.isArray(plugin.inject), "нет exports.inject");
 assert.ok(plugin.inject.includes("slots"), "в inject нет сервиса slots");
 assert.ok(plugin.inject.includes("sidebarRightTabs"), "в inject нет сервиса sidebarRightTabs");
 
-const { parseCard, normalizeStatus, createLoader, COLUMNS } = plugin.__internals;
+const { parseCard, normalizeStatus, parseStatus, createLoader, COLUMNS } = plugin.__internals;
 
 // --- статусы ----------------------------------------------------------------
 // Тело карточки: описание и комментарии ролей для панели деталей.
@@ -170,23 +170,47 @@ assert.ok(
   "текст раздела не должен вклеиваться в комментарий"
 );
 
-assert.equal(normalizeStatus(""), "todo");
+assert.equal(normalizeStatus(""), "todo", "карточка без статуса считается очередью");
 assert.equal(normalizeStatus("in_progress"), "in-progress");
 assert.equal(normalizeStatus("In Progress"), "in-progress");
 assert.equal(normalizeStatus("testing"), "testing");
-assert.equal(normalizeStatus("review"), "in-review", "короткое имя ведёт в код-ревью");
+// Закрытый словарь (ТЗ §5.2): `review` — пока легаси-синоним, но с warning.
+const reviewParsed = parseStatus("review");
+assert.equal(reviewParsed.status, "in-review", "review ведёт в код-ревью");
+assert.equal(reviewParsed.warning.code, "legacy_status_alias", "review — легаси-синоним с предупреждением");
+assert.throws(
+  () => parseStatus("review", { allowLegacyAliases: false }),
+  (error) => error.code === "unknown_status",
+  "с выключенным флагом review — ошибка unknown_status"
+);
 assert.equal(normalizeStatus("in-review"), "in-review", "статус код-ревью");
 assert.equal(normalizeStatus("In Review"), "in-review", "регистр и пробел нормализуются");
-assert.equal(normalizeStatus("на ревью"), "in-review", "русский синоним");
+// Слова вне словаря больше не падают молча в todo/backlog: это ошибка.
+for (const value of ["wip", "done", "hold", "заблокировано", "на ревью", "что-то своё"]) {
+  assert.throws(
+    () => normalizeStatus(value),
+    (error) => error.code === "unknown_status" && error.message.includes("unknown_status"),
+    "неизвестный статус «" + value + "» должен быть ошибкой"
+  );
+}
 assert.ok(
   COLUMNS.some((column) => column.id === "in-review"),
   "в списке колонок нет in-review"
 );
+assert.ok(
+  COLUMNS.some((column) => column.id === "dropped"),
+  "в списке колонок нет dropped"
+);
 assert.equal(
   COLUMNS.map((column) => column.id).join(","),
-  "backlog,todo,in-progress,in-review,testing,ready,merged,blocked",
-  "порядок колонок: бэклог первым, дальше очередь, работа, ревью, тесты, слияние, блокировка"
+  "backlog,todo,in-progress,in-review,testing,ready,merged,blocked,dropped",
+  "порядок колонок: бэклог первым, дальше очередь, работа, ревью, тесты, слияние, блокировка, снято"
 );
+// Все девять статусов словаря рендерятся каждый в своей колонке.
+for (const status of ["backlog", "todo", "in-progress", "in-review", "testing", "ready", "merged", "blocked", "dropped"]) {
+  assert.equal(normalizeStatus(status), status, "статус «" + status + "» должен остаться собой");
+  assert.ok(COLUMNS.some((column) => column.id === status), "нет колонки для «" + status + "»");
+}
 
 // backlog — не синоним todo: своя колонка в начале доски.
 assert.equal(normalizeStatus("backlog"), "backlog", "backlog должен остаться своим статусом");
@@ -202,11 +226,13 @@ assert.equal(card9.role, "reviewer", "роль читается из front matte
 assert.equal(card9.tokens, "6000", "суммарный расход читается");
 assert.equal(card9.usage.reviewer, "6000", "расход по роли собирается из tokens_<роль>");
 assert.equal(card9.since, "2026-10-01T10:00:00Z", "метка «с какого времени» читается");
-assert.equal(normalizeStatus("ready-to-merge"), "ready");
-assert.equal(normalizeStatus("done"), "ready");
-assert.equal(normalizeStatus("merged"), "merged");
-assert.equal(normalizeStatus("заблокировано"), "blocked");
-assert.equal(normalizeStatus("что-то своё"), "todo", "неизвестный статус должен падать в todo");
+assert.equal(normalizeStatus("ready"), "ready");
+assert.equal(normalizeStatus(" Merged "), "merged", "регистр и пробелы нормализуются");
+assert.equal(normalizeStatus("blocked"), "blocked");
+assert.equal(normalizeStatus("dropped"), "dropped");
+assert.equal(parseStatus("review").warning.code, "legacy_status_alias");
+assert.throws(() => normalizeStatus("done"), (error) => error.code === "unknown_status", "done — не из словаря");
+assert.throws(() => normalizeStatus("что-то своё"), (error) => error.code === "unknown_status", "неизвестный статус — ошибка");
 
 // --- разбор карточки --------------------------------------------------------
 const card = parseCard(

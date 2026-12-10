@@ -19,6 +19,8 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 
+import { parseCard, parseStatus, statusOptionsFromBoard } from "../dsh-kanban/lib/watcher-core.js";
+
 const args = process.argv.slice(2);
 const asJson = args.includes("--json");
 let project = process.cwd();
@@ -93,6 +95,67 @@ if (!exists(tasksDir)) {
     /* нет доступа — ниже диагностика покажет */
   }
   add("ok", "доска проекта", `.kanban/tasks — карточек: ${cards}`);
+}
+
+/* --- 2b. Статусы карточек: закрытый словарь (ТЗ §5.2) ---------------------- */
+// Карточка с неизвестным статусом раньше молча рендерилась как backlog/todo.
+// Теперь это ошибка `unknown_status`; легаси-синоним `review` — предупреждение,
+// пока в board.json не выключен `allow_legacy_status_aliases` (default true до 1.0).
+let statusOptions = statusOptionsFromBoard(null);
+try {
+  statusOptions = statusOptionsFromBoard(JSON.parse(fs.readFileSync(path.join(project, ".kanban", "board.json"), "utf8")));
+} catch {
+  /* нет board.json или битый — дефолт */
+}
+const unknownStatuses = [];
+const legacyStatuses = [];
+const checkStatus = (where, text) => {
+  const card = parseCard(text);
+  if (card.broken) return;
+  try {
+    const parsed = parseStatus(card.status, statusOptions);
+    if (parsed.warning) legacyStatuses.push(`${where}#${card.id} «${parsed.warning.raw}» → ${parsed.status}`);
+  } catch (error) {
+    if (error.code !== "unknown_status") throw error;
+    unknownStatuses.push(`${where}#${card.id} «${error.raw}»`);
+  }
+};
+if (exists(tasksDir)) {
+  try {
+    for (const name of fs.readdirSync(tasksDir)) {
+      if (!name.endsWith(".md") || name === "README.md") continue;
+      checkStatus("", fs.readFileSync(path.join(tasksDir, name), "utf8"));
+    }
+  } catch {
+    /* нет доступа — выше уже сказано про каталог */
+  }
+}
+const doctorWorktrees = path.join(project, "worktrees");
+try {
+  for (const name of fs.readdirSync(doctorWorktrees)) {
+    const file = path.join(doctorWorktrees, name, ".kanban", "tasks", `${name}.md`);
+    if (!exists(file)) continue;
+    checkStatus(`worktrees/${name}/`, fs.readFileSync(file, "utf8"));
+  }
+} catch {
+  /* рабочих деревьев нет — обычное дело */
+}
+if (unknownStatuses.length > 0) {
+  add(
+    "fail",
+    "статусы",
+    `unknown_status: ${unknownStatuses.join("; ")}`,
+    "впишите статус из закрытого словаря: backlog, todo, in-progress, in-review, testing, ready, merged, blocked, dropped",
+  );
+} else if (legacyStatuses.length > 0) {
+  add(
+    "warn",
+    "статусы",
+    `legacy_status_alias: ${legacyStatuses.join("; ")}`,
+    "впишите канонический статус: в 1.0 синоним станет ошибкой (флаг allow_legacy_status_aliases в .kanban/board.json)",
+  );
+} else {
+  add("ok", "статусы", "все статусы карточек из закрытого словаря (9 значений)");
 }
 
 /* --- 3. Git ---------------------------------------------------------------- */

@@ -450,7 +450,7 @@ assert.ok(captured.titles.some((item) => item.key === "dsh-kanban"));
 // Отрисовка
 assert.match(text, /Канбан/, "в дереве есть заголовок доски");
 assert.match(text, /demo-workspace · 5 карточек/, "в подписи — имя рабочей директории и число карточек");
-for (const label of ["Бэклог", "Нужно сделать", "В работе", "Тестирование", "Готово к слиянию", "Влито", "Заблокировано"]) {
+for (const label of ["Бэклог", "Нужно сделать", "В работе", "На ревью", "Тестирование", "Готово к слиянию", "Влито", "Заблокировано", "Снято"]) {
   assert.ok(text.includes(label), `нет колонки «${label}»`);
 }
 // Колонка backlog — первая, и карточка без владельца подписана «не назначено».
@@ -854,5 +854,52 @@ assert.ok(collectText(busyTree).join(" | ").includes("переношу"), "во 
 gate.release({ ok: true, value: { ok: true, status: "todo", owner: "session-free", message: "" } });
 await new Promise((done) => setTimeout(done, 0));
 mini.cleanup();
+
+// ── фикстура закрытого словаря (ТЗ §5.2, #094) ──────────────────────────────
+// Девять статусов рендерятся каждый в своей колонке; карточка с неизвестным
+// статусом не встаёт молча в очередь, а показывается ошибкой; легаси-синоним
+// `review` принят с видимым предупреждением.
+const CANONICAL = ["backlog", "todo", "in-progress", "in-review", "testing", "ready", "merged", "blocked", "dropped"];
+const STATUS_FILES = {};
+const statusEntries = [];
+CANONICAL.forEach((status, index) => {
+  const id = String(100 + index);
+  STATUS_FILES[`.kanban/tasks/${id}.md`] = `---\nid: ${id}\ntitle: Карточка ${status}\nstatus: ${status}\nupdated: 2026-10-01T10:00:00Z\n---\n`;
+  statusEntries.push({ name: `${id}.md`, type: "file", size: 80 });
+});
+STATUS_FILES[".kanban/tasks/200.md"] = "---\nid: 200\ntitle: Сломанный статус\nstatus: wip\n---\n";
+STATUS_FILES[".kanban/tasks/201.md"] = "---\nid: 201\ntitle: Легаси статус\nstatus: review\n---\n";
+statusEntries.push({ name: "200.md", type: "file", size: 60 }, { name: "201.md", type: "file", size: 60 });
+
+const statusBoard = await renderBoard({
+  workspaceFiles: {
+    list: async () => ({ ok: true, value: { path: ".kanban/tasks", truncated: false, entries: statusEntries } }),
+    read: async (_sessionId, path) =>
+      path in STATUS_FILES
+        ? { ok: true, value: { text: STATUS_FILES[path], lines: 5, eof: true, version: "v1" } }
+        : { ok: false, error: { code: "workspace-file/not-found" } }
+  }
+});
+const statusColumns = collectAttrs(statusBoard.tree, "data-kanban-column");
+assert.deepEqual(statusColumns, CANONICAL, "все девять статусов доски обязаны иметь свою колонку");
+for (const status of CANONICAL) {
+  const column = findNode(statusBoard.tree, (node) => node.props["data-kanban-column"] === status);
+  assert.ok(column, `нет колонки ${status}`);
+}
+const cardsByStatus = collectAttrs(statusBoard.tree, "data-kanban-status");
+assert.equal(cardsByStatus.length, 10, "девять карточек в колонках плюс легаси-синоним");
+for (const status of CANONICAL) {
+  assert.ok(cardsByStatus.includes(status), `статус ${status} не отрисован в своей колонке`);
+}
+assert.ok(!cardsByStatus.includes("wip"), "карточка с неизвестным статусом не встаёт в колонку");
+assert.ok(statusBoard.text.includes("#200"), "карточка с неизвестным статусом должна быть видна ошибкой");
+const unknownBanner = findNode(statusBoard.tree, (node) => node.props["data-kanban-unknown"] === "1");
+assert.ok(unknownBanner, "нет баннера unknown_status");
+assert.match(collectText(unknownBanner).join(" "), /Неизвестный статус/, "в баннере — объяснение");
+assert.match(collectText(unknownBanner).join(" "), /wip/, "в баннере — само значение");
+const legacyNote = findNode(statusBoard.tree, (node) => node.props["data-kanban-legacy"] === "1");
+assert.ok(legacyNote, "нет предупреждения о легаси-синониме");
+assert.match(collectText(legacyNote).join(" "), /review/, "в предупреждении — синоним");
+assert.match(collectText(legacyNote).join(" "), /in-review/, "в предупреждении — канонический статус");
 
 console.log("render.test.mjs: все проверки прошли");

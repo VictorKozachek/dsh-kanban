@@ -246,9 +246,12 @@ mode described in [KANBAN.md](KANBAN.md).
 
 ## The board
 
-- Eight columns: `backlog → todo → in-progress → in-review → testing → ready → merged`,
-  plus `blocked`. `backlog` is the neutral first column: sliced tasks that are not assigned
-  yet — no owner, no role.
+- Nine columns: `backlog → todo → in-progress → in-review → testing → ready → merged`,
+  plus `blocked` and `dropped`. `backlog` is the neutral first column: sliced tasks that are
+  not assigned yet — no owner, no role. The status dictionary is closed: anything outside the
+  nine values (including the legacy `review`, which is still accepted with a warning until
+  1.0) is an `unknown_status` error shown in the UI, `bin/doctor.sh` and `bin/task-move.sh`,
+  never a silent fallback to `backlog`/`todo`.
 - A card shows its ID, title, role and owner session, the branch, token spend (per role in a
   tooltip), the note and the update time; an **"in branch"** badge means the card is read from
   a task worktree that is not merged yet.

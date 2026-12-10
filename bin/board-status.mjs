@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { isNewer, normalizeStatus, snapshotCards } from "../dsh-kanban/lib/watcher-core.js";
+import { isNewer, snapshotCards, statusOptionsFromBoard } from "../dsh-kanban/lib/watcher-core.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const project = path.resolve(here, "..");
@@ -25,7 +25,8 @@ const COLUMNS = [
   ["testing", "тестирование"],
   ["ready", "к слиянию"],
   ["merged", "слито"],
-  ["blocked", "заблокировано"]
+  ["blocked", "заблокировано"],
+  ["dropped", "снято в архив"]
 ];
 
 let target = project;
@@ -72,8 +73,15 @@ function readDir(dir) {
     .map((name) => [name, fs.readFileSync(path.join(dir, name), "utf8")]);
 }
 
+let statusOptions = statusOptionsFromBoard(null);
+try {
+  statusOptions = statusOptionsFromBoard(JSON.parse(fs.readFileSync(path.join(target, ".kanban", "board.json"), "utf8")));
+} catch {
+  /* нет board.json или битый — дефолт: легаси-синоним принимается с warning */
+}
+
 const cards = new Map();
-for (const [id, card] of snapshotCards(readDir(tasksDir))) cards.set(id, card);
+for (const [id, card] of snapshotCards(readDir(tasksDir), statusOptions)) cards.set(id, card);
 
 // Карточки открытых задач: плагин обходит worktrees/<id> и берёт одноимённую карточку.
 const worktreesDir = path.join(target, "worktrees");
@@ -81,7 +89,7 @@ if (fs.existsSync(worktreesDir)) {
   for (const name of fs.readdirSync(worktreesDir)) {
     const file = path.join(worktreesDir, name, ".kanban", "tasks", `${name}.md`);
     if (!fs.existsSync(file)) continue;
-    const [entry] = snapshotCards([[`${name}.md`, fs.readFileSync(file, "utf8")]]).values();
+    const [entry] = snapshotCards([[`${name}.md`, fs.readFileSync(file, "utf8")]], statusOptions).values();
     if (!entry) continue;
     entry.source = "worktree";
     // Правило то же, что на доске в GUI: свежая запись побеждает, при равенстве —
@@ -92,11 +100,19 @@ if (fs.existsSync(worktreesDir)) {
   }
 }
 
-// Статус нормализует общая с плагином функция: доска терпима к регистру,
-// пробелам и синонимам, поэтому и дамп обязан быть.
+// Статус разбирает общая с плагином функция — по закрытому словарю (ТЗ §5.2):
+// регистр и пробелы приводятся, легаси-синоним `review` разворачивается с
+// предупреждением, неизвестный статус — ошибка, а не «молча todo».
 const list = [...cards.values()].sort((left, right) => String(left.id).localeCompare(String(right.id)));
+const unknownStatuses = [];
 for (const card of list) {
-  card.column = normalizeStatus(card.status);
+  if (card.statusError) {
+    card.column = "";
+    card.statusError = card.statusError.message;
+    unknownStatuses.push(card);
+    continue;
+  }
+  card.column = card.status ?? "";
 }
 
 if (asJson) {
@@ -108,6 +124,7 @@ if (asJson) {
           id: card.id,
           title: card.title,
           status: card.column,
+          unknownStatus: card.unknownStatus ?? "",
           owner: card.owner ?? "",
           role: card.role ?? "",
           tokens: card.tokens ?? "",
@@ -128,11 +145,17 @@ for (const [status, label] of COLUMNS) {
   const ids = list.filter((card) => card.column === status).map((card) => `#${card.id}`);
   console.log(`  ${status.padEnd(12)} ${ids.length ? ids.join(", ") : "—"}${ids.length ? `  (${label})` : ""}`);
 }
+if (unknownStatuses.length) {
+  console.log("");
+  for (const card of unknownStatuses) {
+    console.log(`  unknown_status  #${card.id} «${card.unknownStatus}» — ${card.statusError}`);
+  }
+}
 console.log("");
 for (const card of list) {
   const who = [card.role, card.owner].filter(Boolean).join(" ");
   const marks = [card.source === "worktree" ? "в ветке" : "", who, card.tokens ? `tokens ${card.tokens}` : ""]
     .filter(Boolean)
     .join(", ");
-  console.log(`  #${card.id} [${card.column}] ${card.title}${marks ? ` — ${marks}` : ""}`);
+  console.log(`  #${card.id} [${card.column || "unknown_status"}] ${card.title}${marks ? ` — ${marks}` : ""}`);
 }

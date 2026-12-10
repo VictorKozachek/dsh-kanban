@@ -113,5 +113,67 @@ await check("без доски и профиля — ошибки, код 2", as
   assert.ok(names.includes("плагин"), JSON.stringify(names));
 });
 
+console.log("== doctor: закрытый словарь статусов (#094, ТЗ §5.2)");
+
+await check("карточка с неизвестным статусом — fail с подсказкой, код 2", async () => {
+  const world = makeWorld();
+  fs.writeFileSync(
+    path.join(world.project, ".kanban", "tasks", "700.md"),
+    ['---', 'id: "700"', 'title: Сломанный', 'status: wip', '---', ''].join("\n"),
+  );
+  const { status, report } = runDoctor(world);
+  const check7 = report.checks.find((item) => item.name === "статусы");
+  assert.ok(check7, "нет проверки статусов");
+  assert.equal(check7.level, "fail", JSON.stringify(check7));
+  assert.match(check7.detail, /unknown_status/);
+  assert.match(check7.detail, /#700/);
+  assert.match(check7.fix, /dropped/);
+  assert.equal(status, 2);
+});
+
+await check("легаси-синоним review в карточке — warn legacy_status_alias, код 1", async () => {
+  const world = makeWorld();
+  fs.writeFileSync(
+    path.join(world.project, ".kanban", "tasks", "701.md"),
+    ['---', 'id: "701"', 'title: Легаси', 'status: review', '---', ''].join("\n"),
+  );
+  const { status, report } = runDoctor(world);
+  const check7 = report.checks.find((item) => item.name === "статусы");
+  assert.ok(check7, "нет проверки статусов");
+  assert.equal(check7.level, "warn", JSON.stringify(check7));
+  assert.match(check7.detail, /legacy_status_alias/);
+  assert.match(check7.fix, /allow_legacy_status_aliases/);
+  assert.equal(status, 1);
+});
+
+await check("board.json с allow_legacy_status_aliases:false делает review ошибкой", async () => {
+  const world = makeWorld();
+  fs.writeFileSync(path.join(world.project, ".kanban", "board.json"), '{"allow_legacy_status_aliases": false}\n');
+  fs.writeFileSync(
+    path.join(world.project, ".kanban", "tasks", "702.md"),
+    ['---', 'id: "702"', 'title: Легаси', 'status: review', '---', ''].join("\n"),
+  );
+  const { status, report } = runDoctor(world);
+  const check7 = report.checks.find((item) => item.name === "статусы");
+  assert.ok(check7, "нет проверки статусов");
+  assert.equal(check7.level, "fail", JSON.stringify(check7));
+  assert.equal(status, 2);
+});
+
+await check("все девять статусов — проверка зелёная", async () => {
+  const world = makeWorld();
+  const statuses = ["backlog", "todo", "in-progress", "in-review", "testing", "ready", "merged", "blocked", "dropped"];
+  statuses.forEach((value, index) => {
+    fs.writeFileSync(
+      path.join(world.project, ".kanban", "tasks", `8${String(index).padStart(2, "0")}.md`),
+      ['---', `id: "8${String(index).padStart(2, "0")}"`, "title: Статус", `status: ${value}`, '---', ''].join("\n"),
+    );
+  });
+  const { status, report } = runDoctor(world);
+  const check7 = report.checks.find((item) => item.name === "статусы");
+  assert.equal(check7.level, "ok", JSON.stringify(check7));
+  assert.equal(status, 0);
+});
+
 console.log(`\nвсего: ${passed} ok, ${failed} провал(ов)`);
 process.exit(failed > 0 ? 1 : 0);

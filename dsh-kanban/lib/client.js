@@ -91,53 +91,73 @@ window.__ModuleLoader__.load({
       { id: "testing", color: "#f59e0b" },
       { id: "ready", color: "#8b5cf6" },
       { id: "merged", color: "#22c55e" },
-      { id: "blocked", color: "#ef4444" }
+      { id: "blocked", color: "#ef4444" },
+      { id: "dropped", color: "#64748b" }
     ];
     const COLUMN_IDS = COLUMNS.map((column) => column.id);
     const COLUMN_BY_ID = {};
     for (const column of COLUMNS) COLUMN_BY_ID[column.id] = column;
 
     /**
-     * Синонимы статусов: и английские, и русские, чтобы агенты не спотыкались.
-     * `backlog` синонимом не записан: это отдельная колонка, и `normalizeStatus`
-     * возвращает её как есть.
+     * Закрытый словарь статусов — тот же, что в host-половине
+     * (`lib/watcher-core.js`, `CANONICAL_STATUSES`): 7 статусов конвейера плюс
+     * `blocked` и `dropped`. Неизвестный статус — ошибка `unknown_status`, а не
+     * молчаливый `todo`: карточка не должна тихо вставать в чужую колонку.
      */
-    const STATUS_ALIASES = {
-      todo: "todo",
-      new: "todo",
-      "нужно-сделать": "todo",
-      "in-progress": "in-progress",
-      in_progress: "in-progress",
-      progress: "in-progress",
-      wip: "in-progress",
-      doing: "in-progress",
-      active: "in-progress",
-      "в-работе": "in-progress",
-      "in-review": "in-review",
-      in_review: "in-review",
-      inreview: "in-review",
-      "code-review": "in-review",
-      reviewing: "in-review",
-      "на-ревью": "in-review",
-      "ревью": "in-review",
-      testing: "testing",
-      review: "in-review",
-      test: "testing",
-      verify: "testing",
-      "на-проверке": "testing",
-      "тестирование": "testing",
-      ready: "ready",
-      "ready-to-merge": "ready",
-      done: "ready",
-      "готово": "ready",
-      merged: "merged",
-      "влито": "merged",
-      "слито": "merged",
-      closed: "merged",
-      blocked: "blocked",
-      hold: "blocked",
-      "заблокировано": "blocked"
-    };
+    const CANONICAL_STATUSES = COLUMN_IDS;
+
+    /**
+     * Легаси-синонимы на время перехода (решение владельца 03.12): `review`
+     * принимается как `in-review`, но с предупреждением `legacy_status_alias`.
+     * Флаг `allow_legacy_status_aliases` (default true до 1.0) выключает приём.
+     */
+    const LEGACY_STATUS_ALIASES = { review: "in-review" };
+
+    /** Регистр, пробелы и подчёркивания — свойства записи, а не новые статусы. */
+    function normalizeStatusValue(raw) {
+      return String(raw == null ? "" : raw).trim().toLowerCase().replace(/[\s_]+/g, "-");
+    }
+
+    /** Настройки разбора статусов из `.kanban/board.json`. */
+    function statusOptionsFromBoard(config) {
+      const value = config && typeof config === "object" ? config : {};
+      const flag = value.allow_legacy_status_aliases ?? value.allowLegacyStatusAliases;
+      return { allowLegacyAliases: flag !== false };
+    }
+
+    /**
+     * Разобрать статус по закрытому словарю.
+     *
+     * @returns `{ status, raw, warning }`, `warning` — про легаси-синоним.
+     * @throws Error с `code: "unknown_status"` — статус вне словаря.
+     */
+    function parseStatus(raw, options) {
+      const allowLegacy = !options || options.allowLegacyAliases !== false;
+      const value = normalizeStatusValue(raw);
+      if (value === "") return { status: "todo", raw: String(raw == null ? "" : raw), warning: null };
+      if (COLUMN_IDS.indexOf(value) >= 0) return { status: value, raw: String(raw == null ? "" : raw), warning: null };
+      const legacy = LEGACY_STATUS_ALIASES[value];
+      if (legacy && allowLegacy) {
+        return {
+          status: legacy,
+          raw: String(raw == null ? "" : raw),
+          warning: {
+            code: "legacy_status_alias",
+            raw: String(raw == null ? "" : raw),
+            status: legacy,
+            hint: "«" + String(raw) + "» — легаси-синоним «" + legacy + "»: впишите канонический статус"
+          }
+        };
+      }
+      const hint = legacy
+        ? "«" + String(raw) + "» — легаси-синоним «" + legacy + "», его приём выключен (allow_legacy_status_aliases: false)"
+        : "впишите один из статусов: " + CANONICAL_STATUSES.join(", ");
+      const error = new Error("unknown_status: «" + String(raw == null ? "" : raw) + "» — " + hint);
+      error.code = "unknown_status";
+      error.raw = String(raw == null ? "" : raw);
+      error.hint = hint;
+      throw error;
+    }
 
     /** Расход по ролям: плоские поля `tokens_<роль>` из front matter. */
     function usageFrom(data) {
@@ -161,12 +181,13 @@ window.__ModuleLoader__.load({
       return short(number / 1000000000, "G");
     }
 
-    /** Привести произвольный статус карточки к идентификатору колонки. */
-    function normalizeStatus(raw) {
-      const value = String(raw == null ? "" : raw).trim().toLowerCase().replace(/\s+/g, "-");
-      if (value === "") return "todo";
-      if (STATUS_ALIASES[value]) return STATUS_ALIASES[value];
-      return COLUMN_IDS.indexOf(value) >= 0 ? value : "todo";
+    /**
+     * Привести произвольный статус карточки к идентификатору колонки.
+     *
+     * @throws Error с `code: "unknown_status"` — статус вне закрытого словаря.
+     */
+    function normalizeStatus(raw, options) {
+      return parseStatus(raw, options).status;
     }
 
     /** Разобрать YAML-front-matter карточки (плоские `key: value`, вложенность не нужна). */
@@ -277,17 +298,33 @@ window.__ModuleLoader__.load({
       };
     }
 
-    function parseCard(fileName, text) {
+    function parseCard(fileName, text, statusOptions) {
       const parsed = parseFrontMatter(text);
       const data = parsed.data;
       const fromName = (fileName.match(/^(\d+)/) || [])[1];
       const bare = fileName.replace(/\.md$/i, "");
+      const rawStatus = String(data.status || data.state || statusFromBody(parsed.body) || "");
+      let status = "";
+      let statusError = null;
+      let statusWarning = null;
+      try {
+        const parsedStatus = parseStatus(rawStatus, statusOptions);
+        status = parsedStatus.status;
+        statusWarning = parsedStatus.warning;
+      } catch (error) {
+        // Неизвестный статус — ошибка, а не «todo»: карточка не встаёт в очередь
+        // молча, а показывается баннером (см. рендер тела слота).
+        statusError = { code: error.code || "unknown_status", message: error.message, raw: rawStatus, hint: error.hint || "" };
+      }
       return {
         key: fileName,
         file: TASKS_DIR + "/" + fileName,
         id: String(data.id || fromName || bare),
         title: String(data.title || titleFromBody(parsed.body) || bare),
-        status: normalizeStatus(data.status || data.state || statusFromBody(parsed.body)),
+        status,
+        rawStatus,
+        statusError,
+        statusWarning,
         owner: String(data.owner || data.assignee || data.agent || ""),
         role: String(data.role || data.actor || ""),
         spec: String(data.spec || ""),
@@ -427,6 +464,23 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Настройки разбора статусов с доски: флаг `allow_legacy_status_aliases` из
+     * `.kanban/board.json` (default true до 1.0). Нет файла/битый JSON/недоступен
+     * Remote — берём дефолт: алиас `review` принимается с предупреждением.
+     */
+    async function readStatusOptions(remote, sessionId, signal) {
+      try {
+        const result = await remote.workspaceFiles.read(sessionId, ".kanban/board.json", { limit: 20 }, signal);
+        if (result && result.ok === true) {
+          return statusOptionsFromBoard(JSON.parse(String((result.value || {}).text || "{}")));
+        }
+      } catch (error) {
+        /* нет board.json или он битый — штатная ситуация, дефолт */
+      }
+      return statusOptionsFromBoard(null);
+    }
+
+    /**
      * Читатель доски: перечисляет `.kanban/tasks`, читает каждую `.md`-карточку,
      * дочитывает манифест worktree и сливает записи по id. Ничего не пишет —
      * Remote этого не умеет.
@@ -436,6 +490,7 @@ window.__ModuleLoader__.load({
         if (!remote || !remote.workspaceFiles) {
           return { ok: false, error: "workspaceFiles Remote недоступен" };
         }
+        const statusOptions = await readStatusOptions(remote, sessionId, signal);
         let listing;
         try {
           listing = await remote.workspaceFiles.list(sessionId, TASKS_DIR, signal);
@@ -466,7 +521,7 @@ window.__ModuleLoader__.load({
             return { problem: name + ": " + describeError(error) };
           }
           if (result && result.ok === true) {
-            const card = parseCard(name, (result.value || {}).text);
+            const card = parseCard(name, (result.value || {}).text, statusOptions);
             card.source = "main";
             return { card };
           }
@@ -510,7 +565,7 @@ window.__ModuleLoader__.load({
               ? null
               : { problem: path + ": " + describeError(result ? result.error : null) };
           }
-          const card = parseCard(basenameOf(path), (result.value || {}).text);
+          const card = parseCard(basenameOf(path), (result.value || {}).text, statusOptions);
           card.source = "worktree";
           card.path = path;
           return { card };
@@ -552,6 +607,10 @@ window.__ModuleLoader__.load({
         }
 
         const merged = Array.from(byId.values()).sort(compareCards);
+        // Неизвестный статус — видимая ошибка, а не молчаливая карточка в todo.
+        for (const card of merged) {
+          if (card.statusError) problems.push((card.key || card.id) + ": " + card.statusError.message);
+        }
         return { ok: true, value: { cards: merged, problems, truncated: value.truncated === true } };
       };
     }
@@ -1203,6 +1262,36 @@ window.__ModuleLoader__.load({
       if (state.error) body.push(h("div", { key: "error", style: styles.banner }, t("error") + ": " + state.error));
       if (state.problems.length) body.push(h("div", { key: "problems", style: styles.note }, t("problems") + ": " + state.problems.join("; ")));
       if (state.truncated) body.push(h("div", { key: "truncated", style: styles.note }, t("truncated")));
+      // Закрытый словарь: карточка с неизвестным статусом не встаёт молча в
+      // очередную колонку — она видна отдельной ошибкой с подсказкой.
+      const unknownCards = state.cards.filter((card) => card.statusError);
+      if (unknownCards.length) {
+        body.push(
+          h(
+            "div",
+            { key: "unknown-status", style: styles.banner, "data-kanban-unknown": "1", role: "alert" },
+            t("unknownStatus") + ": " +
+              unknownCards
+                .map((card) => "#" + card.id + " «" + String(card.statusError.raw || "") + "» (" + t("unknownStatusFix") + ")")
+                .join("; ")
+          )
+        );
+      }
+      // Легаси-синоним (`review`): карточка уже в in-review, но статус стоит
+      // поправить в файле — предупреждение видимое, до жёсткой ошибки в 1.0.
+      const legacyCards = state.cards.filter((card) => card.statusWarning);
+      if (legacyCards.length) {
+        body.push(
+          h(
+            "div",
+            { key: "legacy-status", style: styles.note, "data-kanban-legacy": "1" },
+            t("legacyStatus") + ": " +
+              legacyCards
+                .map((card) => "#" + card.id + " «" + String(card.statusWarning.raw || "") + "» → " + card.statusWarning.status)
+                .join("; ")
+          )
+        );
+      }
       // Баннер переноса: отказ хоста («все заняты», «карточка уже в работе»),
       // недоступный канал или подтверждение асайна.
       if (notice) {
@@ -1755,6 +1844,9 @@ window.__ModuleLoader__.load({
       error: "Ошибка чтения доски",
       problems: "Часть карточек не прочитана",
       truncated: "Список файлов обрезан (слишком много карточек)",
+      unknownStatus: "Неизвестный статус карточки",
+      unknownStatusFix: "допустимо: backlog, todo, in-progress, in-review, testing, ready, merged, blocked, dropped",
+      legacyStatus: "Легаси-синоним статуса принят, поправьте карточку",
       missing: "Карточек пока нет: каталог .kanban/tasks пуст или отсутствует.",
       "column.backlog": "Бэклог",
       "column.todo": "Нужно сделать",
@@ -1764,6 +1856,7 @@ window.__ModuleLoader__.load({
       "column.ready": "Готово к слиянию",
       "column.merged": "Влито",
       "column.blocked": "Заблокировано",
+      "column.dropped": "Снято",
       "move.assign": "→ В работу",
       "move.unassign": "← В backlog",
       "move.assignTitle": "Отдать карточку самому свободному исполнителю",
@@ -1812,6 +1905,9 @@ window.__ModuleLoader__.load({
       error: "Board read failed",
       problems: "Some cards could not be read",
       truncated: "File listing truncated (too many cards)",
+      unknownStatus: "Card has an unknown status",
+      unknownStatusFix: "allowed: backlog, todo, in-progress, in-review, testing, ready, merged, blocked, dropped",
+      legacyStatus: "Legacy status alias accepted — fix the card",
       missing: "No cards yet: .kanban/tasks is empty or missing.",
       "column.backlog": "Backlog",
       "column.todo": "Todo",
@@ -1821,6 +1917,7 @@ window.__ModuleLoader__.load({
       "column.ready": "Ready to merge",
       "column.merged": "Merged",
       "column.blocked": "Blocked",
+      "column.dropped": "Dropped",
       "move.assign": "→ To work",
       "move.unassign": "← To backlog",
       "move.assignTitle": "Hand the card to the freest worker",
@@ -1932,6 +2029,10 @@ window.__ModuleLoader__.load({
       parseCard,
       parseFrontMatter,
       normalizeStatus,
+      parseStatus,
+      CANONICAL_STATUSES,
+      LEGACY_STATUS_ALIASES,
+      statusOptionsFromBoard,
       createLoader,
       readManifest,
       listWorktreeCards,

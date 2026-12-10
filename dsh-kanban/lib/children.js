@@ -42,7 +42,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { markRemoteMethod, sessionCwdFromContext } from "./card-actions.js";
-import { COLUMN_IDS, isNewer, normalizeStatus, parseCard, snapshotCards } from "./watcher-core.js";
+import { COLUMN_IDS, isNewer, snapshotCards, statusOptionsFromBoard } from "./watcher-core.js";
 
 /** Ключ контекста и namespace Remote-службы: endpoint — `<namespace>/<method>`. */
 export const SERVICE_KEY = "kanbanChildren";
@@ -282,6 +282,13 @@ export function readBoardCards(boardRoot) {
 
   const merged = new Map();
   let found = false;
+  // Флаг `allow_legacy_status_aliases` — один на доску, из `.kanban/board.json`.
+  let statusOptions = statusOptionsFromBoard(null);
+  try {
+    statusOptions = statusOptionsFromBoard(JSON.parse(fs.readFileSync(path.join(boardRoot, ".kanban", "board.json"), "utf8")));
+  } catch {
+    /* нет board.json или битый — дефолт (легаси-синоним принимается с warning) */
+  }
   for (const source of sources) {
     const entries = readCards(source.dir, source.cardFile);
     if (entries === null) {
@@ -291,13 +298,15 @@ export function readBoardCards(boardRoot) {
     if (source.worktree === null) found = true;
     const texts = new Map(entries.map(([name, text]) => [name.replace(/\.md$/, ""), text]));
     const liveId = source.cardFile ? source.cardFile.replace(/\.md$/, "") : "";
-    for (const [id, card] of snapshotCards(entries)) {
+    for (const [id, card] of snapshotCards(entries, statusOptions)) {
       if (liveId !== "" && String(card.id) !== liveId) continue;
       const extras = cardExtras(texts.get(String(card.id)) ?? "");
+      // Неизвестный статус — проблема доски, а не карточка в `todo`.
+      if (card.statusError) problems.push(`#${card.id}: ${card.statusError.message}`);
       const candidate = {
         id: String(card.id),
         title: String(card.title ?? ""),
-        status: normalizeStatus(card.status),
+        status: card.status ?? "",
         owner: String(card.owner ?? ""),
         role: String(card.role ?? ""),
         spec: String(card.spec ?? ""),

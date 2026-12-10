@@ -100,71 +100,128 @@ export function isSessionId(value) {
 const FIELDS = ["id", "title", "status", "owner", "role", "spec", "updated", "note", "branch", "worktree", "tokens", "since"];
 
 /**
+ * Канонический (закрытый) словарь статусов карточки — ТЗ §5.2, бриф 001 п.2.
+ *
+ * Семь статусов конвейера плюс `blocked` и `dropped`. Других статусов нет:
+ * неизвестное значение — ошибка `unknown_status`, а не молчаливый `backlog`/`todo`.
+ */
+export const CANONICAL_STATUSES = [
+  "backlog",
+  "todo",
+  "in-progress",
+  "in-review",
+  "testing",
+  "ready",
+  "merged",
+  "blocked",
+  "dropped",
+];
+
+/**
+ * Колонки доски — канонический словарь целиком: карточка с любым допустимым
+ * статусом обязана встать в свою колонку, а не подмениться молча на `todo`.
+ *
+ * `dropped` — терминальный статус (архив, #096); на доске он последний и
+ * карточку оттуда забирают в архив, но статус всё равно рендерится, а не теряется.
+ */
+export const COLUMN_IDS = [...CANONICAL_STATUSES];
+
+/**
+ * Легаси-синонимы на время перехода (решение владельца 03.12): `review` ещё
+ * принимается как `in-review`, но с предупреждением `legacy_status_alias`.
+ * Флаг `allow_legacy_status_aliases` из `.kanban/board.json` (default `true` до
+ * 1.0) выключает приём — тогда синоним становится `unknown_status`.
+ */
+export const LEGACY_STATUS_ALIASES = { review: "in-review" };
+
+/**
+ * Приведение записи к канону: регистр, пробелы и подчёркивания — не отдельные
+ * статусы, а свойства записи (`In Review`, `in_review` → `in-review`). Слова из
+ * словаря это не расширяет: `wip` и `done` остаются `unknown_status`.
+ */
+export function normalizeStatusValue(raw) {
+  return String(raw == null ? "" : raw).trim().toLowerCase().replace(/[\s_]+/g, "-");
+}
+
+/** Ошибка закрытого словаря: `code: "unknown_status"`, подсказка — в `hint`. */
+export class UnknownStatusError extends Error {
+  constructor(raw, options = {}) {
+    const value = normalizeStatusValue(raw);
+    const alias = LEGACY_STATUS_ALIASES[value];
+    const hint = alias
+      ? `«${raw}» — легаси-синоним «${alias}», его приём выключен (allow_legacy_status_aliases: false) — впишите «${alias}»`
+      : `впишите один из статусов: ${CANONICAL_STATUSES.join(", ")}`;
+    super(`unknown_status: «${String(raw ?? "")}» — ${hint}`);
+    this.name = "UnknownStatusError";
+    this.code = "unknown_status";
+    this.raw = String(raw ?? "");
+    this.hint = hint;
+  }
+}
+
+/**
+ * Разобрать статус карточки по закрытому словарю.
+ *
+ * @param raw - значение `status` из карточки или аргумента CLI.
+ * @param options - `{ allowLegacyAliases }`: `false` превращает легаси-синоним в
+ *   `unknown_status` (флаг `.kanban/board.json` `allow_legacy_status_aliases`).
+ * @returns `{ status, raw, warning }`: канонический статус и предупреждение о
+ *   легаси-синониме (или `null`).
+ * @throws UnknownStatusError — статуса нет в словаре.
+ */
+export function parseStatus(raw, options = {}) {
+  const allowLegacy = options?.allowLegacyAliases !== false;
+  const value = normalizeStatusValue(raw);
+  // Пустой статус — не «неизвестный»: у карточки его просто ещё нет (новая
+  // карточка до первого движения). Такую запись считаем `todo`, как и раньше.
+  if (value === "") return { status: "todo", raw: String(raw ?? ""), warning: null };
+  if (COLUMN_IDS.indexOf(value) >= 0) return { status: value, raw: String(raw ?? ""), warning: null };
+  const legacy = LEGACY_STATUS_ALIASES[value];
+  if (legacy && allowLegacy) {
+    return {
+      status: legacy,
+      raw: String(raw ?? ""),
+      warning: {
+        code: "legacy_status_alias",
+        raw: String(raw ?? ""),
+        status: legacy,
+        hint: `«${raw}» — легаси-синоним «${legacy}»: впишите канонический статус (флаг allow_legacy_status_aliases, default true до 1.0)`,
+      },
+    };
+  }
+  throw new UnknownStatusError(raw, options);
+}
+
+/**
+ * Нормализация статуса: та же логика, что в клиентской половине
+ * (`lib/client.js`, `__internals.normalizeStatus`). Половинки живут в разных
+ * модульных системах, поэтому копий две; их согласие проверяет
+ * `test/merge.test.mjs`.
+ *
+ * @throws UnknownStatusError — статус вне закрытого словаря.
+ */
+export function normalizeStatus(raw, options = {}) {
+  return parseStatus(raw, options).status;
+}
+
+/**
+ * Настройки разбора статусов из конфига доски (`.kanban/board.json`).
+ *
+ * @param boardConfig - разобранный `board.json` (битый/отсутствующий — `null`).
+ * @returns `{ allowLegacyAliases }` для `parseStatus`.
+ */
+export function statusOptionsFromBoard(boardConfig) {
+  const config = boardConfig && typeof boardConfig === "object" ? boardConfig : {};
+  const flag = config.allow_legacy_status_aliases ?? config.allowLegacyStatusAliases;
+  return { allowLegacyAliases: flag !== false };
+}
+
+/**
  * Разобрать карточку: front matter между первыми `---` плюс первый абзац задачи.
  *
  * @param text - содержимое файла карточки.
  * @returns Объект с полями из front matter (без кавычек) и флагом `broken`.
  */
-/**
- * Канонические колонки доски — те же id, что в `COLUMNS` клиентской половины.
- *
- * `backlog` — не синоним `todo`, а отдельный статус: нарезанные заранее задачи,
- * ещё не выданные исполнителю. Поэтому он первый и в списке колонок, и на доске.
- */
-export const COLUMN_IDS = ["backlog", "todo", "in-progress", "in-review", "testing", "ready", "merged", "blocked"];
-
-/**
- * Нормализация статуса: та же логика, что в клиентской половине
- * (`lib/client.js`, `__internals.normalizeStatus`) — регистр, пробелы и синонимы
- * (`in_progress`, `wip`, `done`, «заблокировано»). Половинки живут в разных
- * модульных системах, поэтому копий две; их согласие проверяет `test/merge.test.mjs`.
- *
- * `backlog` здесь синонимом не записан: он приходит из `COLUMN_IDS` как есть.
- */
-export const STATUS_ALIASES = {
-  todo: "todo",
-  new: "todo",
-  "нужно-сделать": "todo",
-  "in-progress": "in-progress",
-  in_progress: "in-progress",
-  progress: "in-progress",
-  wip: "in-progress",
-  doing: "in-progress",
-  active: "in-progress",
-  "в-работе": "in-progress",
-  "in-review": "in-review",
-  in_review: "in-review",
-  inreview: "in-review",
-  "code-review": "in-review",
-  reviewing: "in-review",
-  "на-ревью": "in-review",
-  "ревью": "in-review",
-  testing: "testing",
-  review: "in-review",
-  test: "testing",
-  verify: "testing",
-  "на-проверке": "testing",
-  "тестирование": "testing",
-  ready: "ready",
-  "ready-to-merge": "ready",
-  done: "ready",
-  "готово": "ready",
-  merged: "merged",
-  "влито": "merged",
-  "слито": "merged",
-  closed: "merged",
-  blocked: "blocked",
-  hold: "blocked",
-  "заблокировано": "blocked"
-}
-
-export function normalizeStatus(raw) {
-  const value = String(raw == null ? "" : raw).trim().toLowerCase().replace(/\s+/g, "-");
-  if (value === "") return "todo";
-  if (STATUS_ALIASES[value]) return STATUS_ALIASES[value];
-  return COLUMN_IDS.indexOf(value) >= 0 ? value : "todo";
-}
-
 export function parseCard(text) {
   const lines = String(text ?? "").split(/\r?\n/);
   if (lines[0]?.trim() !== "---") return { broken: true };
@@ -189,18 +246,33 @@ export function parseCard(text) {
 /**
  * Снять снимок доски: `id` → карточка.
  *
+ * Статус приводится к канону здесь — на входе в снимок доски, как это делает GUI.
+ * Неизвестный статус НЕ подменяется на `todo` (это и был баг AIF-91): карточка
+ * получает `status: ""`, `unknownStatus` и `statusError` — её видно в UI/докторе,
+ * но ни в одну колонку она не встаёт и наряда по ней нет. Легаси-синоним
+ * (`review`) разворачивается с `statusWarning`.
+ *
  * @param entries - пары `[имя файла, содержимое]`.
+ * @param options - `{ allowLegacyAliases }` (см. `parseStatus`).
  * @returns Снимок карточек, по которому считается переход.
  */
-export function snapshotCards(entries) {
+export function snapshotCards(entries, options = {}) {
   const snapshot = new Map();
   for (const [name, text] of entries ?? []) {
     if (!String(name).endsWith(".md") || String(name) === "README.md") continue;
     const card = parseCard(text);
     if (card.broken) continue;
-    // Доска терпима к статусам (регистр, пробелы, синонимы), поэтому приводим их
-    // к каноническим здесь — на входе в снимок доски, как это делает GUI.
-    card.status = normalizeStatus(card.status);
+    card.rawStatus = card.status ?? "";
+    try {
+      const parsed = parseStatus(card.status, options);
+      card.status = parsed.status;
+      if (parsed.warning) card.statusWarning = parsed.warning;
+    } catch (error) {
+      if (!(error instanceof UnknownStatusError)) throw error;
+      card.status = "";
+      card.unknownStatus = error.raw;
+      card.statusError = { code: error.code, message: error.message, hint: error.hint };
+    }
     snapshot.set(String(card.id), card);
   }
   return snapshot;

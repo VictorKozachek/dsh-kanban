@@ -18,6 +18,9 @@ echo "node: $("$NODE" --which)"
 echo "== логика доски (парсер, слияние с worktree)"
 "$NODE" "$ROOT/dsh-kanban/test/parse.test.mjs"
 
+echo "== словарь статусов (9 канонических, unknown_status, легаси-синоним)"
+"$NODE" "$ROOT/dsh-kanban/test/statuses.test.mjs"
+
 echo "== рендер доски (регистрация в контексте, колонки, карточки)"
 "$NODE" "$ROOT/dsh-kanban/test/render.test.mjs"
 "$NODE" "$ROOT/dsh-kanban/test/watcher.test.mjs"

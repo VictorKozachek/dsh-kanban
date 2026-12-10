@@ -49,7 +49,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { deliveryKey, isNewer, planNotices, snapshotCards } from "./watcher-core.js";
+import { deliveryKey, isNewer, planNotices, snapshotCards, statusOptionsFromBoard } from "./watcher-core.js";
 import {
   DEFAULT_MIN_TODO,
   REFILL_KEY,
@@ -472,6 +472,7 @@ function displayWorktree(root, value) {
 function readSnapshot(root) {
   const merged = new Map();
   let found = false;
+  const statusOptions = readStatusOptions(root);
   for (const source of boardSources(root)) {
     const entries = readCards(source.dir, source.cardFile);
     if (entries === null) continue;
@@ -483,7 +484,7 @@ function readSnapshot(root) {
       fields.set(name.replace(/\.md$/, ""), worktreeField(text));
     }
     const liveId = source.cardFile ? source.cardFile.replace(/\.md$/, "") : "";
-    for (const [id, card] of snapshotCards(entries)) {
+    for (const [id, card] of snapshotCards(entries, statusOptions)) {
       // В рабочем дереве живая карточка — ровно та, что названа каталогом: файл с
       // чужим `id` внутри (испорченная копия) не должен приписать карточке чужое
       // дерево, иначе наряд позовёт править чужую задачу в чужой ветке.
@@ -494,7 +495,31 @@ function readSnapshot(root) {
       if (!current || isNewer(card, current)) merged.set(card.id, card);
     }
   }
+  // Закрытый словарь: неизвестный статус и легаси-синоним должны быть видны в
+  // диагностике (владелец просил лог/событие), но не спамить на каждом обходе.
+  for (const card of merged.values()) {
+    if (card.statusError) reportStatusOnce(root, card, "unknown-status", card.statusError.code, card.statusError.message);
+    if (card.statusWarning) reportStatusOnce(root, card, "legacy-status-alias", card.statusWarning.code, card.statusWarning.hint || card.statusWarning.raw);
+  }
   return found ? merged : null;
+}
+
+/** Настройки разбора статусов доски: флаг из `.kanban/board.json` (default true). */
+function readStatusOptions(root) {
+  try {
+    return statusOptionsFromBoard(JSON.parse(fs.readFileSync(path.join(String(root), ".kanban", "board.json"), "utf8")));
+  } catch {
+    return statusOptionsFromBoard(null);
+  }
+}
+
+/** Один и тот же статус одной карточки — одно событие диагностики на процесс. */
+const reportedStatuses = new Set();
+function reportStatusOnce(root, card, step, code, detail) {
+  const key = `${root}:${card.id}:${code}:${String(detail ?? "")}`;
+  if (reportedStatuses.has(key)) return;
+  reportedStatuses.add(key);
+  diagEvent({ board: String(root), step, card: card.id ?? null, status: card.unknownStatus ?? card.rawStatus ?? null, code: code ?? null, detail: String(detail ?? "") });
 }
 
 function loadState(file) {
