@@ -2,8 +2,9 @@
  * BOARD.md и внешний kanban_sync (карточка #100, ТЗ §5.3).
  *
  * Проверяем поведение, а не реализацию:
- *   - плагин НЕ генерирует BOARD: он находит внешний `tools/kanban_sync.*`,
- *     зовёт его (`--all`, `--all --check`) и показывает результат;
+ *   - плагин НЕ генерирует BOARD: он находит внешний `tools/kanban_sync.*`
+ *     (в доске или у старших каталогов до git-корня — как в aif-project),
+ *     зовёт его (`--dir`, `--dir --check`) и показывает результат;
  *   - снапшот после пересборки позволяет увидеть затирание (дифф строк);
  *   - потерянный заголовок «BOARD — .» и пропавшие владельцы видны;
  *   - инструмента нет — это норма (BOARD проектом не ведётся), а не поломка.
@@ -14,6 +15,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 
 import {
   BOARD_FILE,
@@ -28,6 +30,7 @@ import {
   runBoardSync,
   snapshotPath,
   syncBoard,
+  toolSearchRoots,
   writeSnapshot,
 } from "../lib/board-md.js";
 
@@ -47,17 +50,29 @@ async function check(name, fn) {
 
 const STUB = path.resolve(import.meta.dirname, "fixtures", "kanban_sync_stub.mjs");
 
-/** Доска во временном каталоге: карточки + внешний sync (заглушка). */
-function makeBoard({ tool = true, cards = true } = {}) {
+/**
+ * Доска во временном каталоге: карточки + внешний sync (заглушка).
+ *
+ * `layout: "repo"` повторяет aif-project: инструмент в корне репозитория, а
+ * доска — подкаталог (`boardDir`), и BOARD.md лежит в этом подкаталоге.
+ */
+function makeBoard({ tool = true, cards = true, layout = "flat", boardDir = "backend" } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-board-md-"));
-  fs.mkdirSync(path.join(root, ".kanban", "tasks"), { recursive: true });
+  const board = layout === "repo" ? path.join(root, boardDir) : root;
+  if (layout === "repo") {
+    fs.mkdirSync(board, { recursive: true });
+    // Поиск инструмента идёт вверх до корня git-репозитория — фикстура должна
+    // быть репозиторием, как настоящая доска aif-project.
+    spawnSync("git", ["-C", root, "init", "-q"], { encoding: "utf8" });
+  }
+  fs.mkdirSync(path.join(board, ".kanban", "tasks"), { recursive: true });
   if (cards) {
     fs.writeFileSync(
-      path.join(root, ".kanban", "tasks", "001.md"),
+      path.join(board, ".kanban", "tasks", "001.md"),
       ['---', 'id: "001"', 'status: todo', 'title: Первая', 'owner: session-abc', '---', ""].join("\n"),
     );
     fs.writeFileSync(
-      path.join(root, ".kanban", "tasks", "002.md"),
+      path.join(board, ".kanban", "tasks", "002.md"),
       ['---', 'id: "002"', 'status: in-progress', 'title: Вторая', 'owner: ""', '---', ""].join("\n"),
     );
   }
@@ -65,19 +80,29 @@ function makeBoard({ tool = true, cards = true } = {}) {
     fs.mkdirSync(path.join(root, "tools"), { recursive: true });
     fs.copyFileSync(STUB, path.join(root, "tools", "kanban_sync.mjs"));
   }
-  return root;
+  return board;
 }
 
 await check("инструмент ищется в типовом месте, а явный путь главнее", async () => {
   const root = makeBoard();
+  // Пути сравниваем каноническими: на macOS /tmp — симлинк на /private/tmp.
+  const canonical = (value) => {
+    try {
+      return fs.realpathSync(value);
+    } catch {
+      // Файла ещё нет (проверяем несуществующий путь) — канонизируем каталог.
+      return path.join(fs.realpathSync(path.dirname(value)), path.basename(value));
+    }
+  };
+  const toolPath = canonical(path.join(root, "tools", "kanban_sync.mjs"));
   const found = findBoardSyncTool({ root, env: {} });
   assert.ok(found && !found.missing, "типовое место tools/kanban_sync.mjs не найдено");
   assert.equal(found.source, "auto");
-  assert.equal(found.path, path.join(root, "tools", "kanban_sync.mjs"));
+  assert.equal(found.path, toolPath);
 
   const explicit = findBoardSyncTool({ root, config: { boardSync: "tools/kanban_sync.mjs" }, env: {} });
   assert.equal(explicit.source, "config");
-  assert.equal(explicit.path, path.join(root, "tools", "kanban_sync.mjs"));
+  assert.equal(explicit.path, toolPath);
 
   const fromEnv = findBoardSyncTool({ root, env: { KANBAN_BOARD_SYNC: path.join(root, "tools", "kanban_sync.mjs") } });
   assert.equal(fromEnv.source, "config", "KANBAN_BOARD_SYNC — тот же явный путь");
@@ -86,7 +111,38 @@ await check("инструмент ищется в типовом месте, а 
   assert.equal(none, null, "без инструмента — null, а не ошибка");
 
   const missing = findBoardSyncTool({ root, config: { boardSync: "tools/nope.py" }, env: {} });
-  assert.equal(missing.missing, path.join(root, "tools", "nope.py"), "явный несуществующий путь виден вызывающему");
+  assert.equal(missing.missing, canonical(path.join(root, "tools", "nope.py")), "явный несуществующий путь виден вызывающему");
+});
+
+await check("раскладка aif-project: инструмент в корне репозитория, доска — подкаталог", async () => {
+  const board = makeBoard({ layout: "repo" });
+  assert.equal(path.basename(board), "backend");
+  const roots = toolSearchRoots(board);
+  assert.equal(roots[0], fs.realpathSync(board), "поиск начинается с самой доски");
+  assert.ok(roots.length >= 2, "поиск должен идти и вверх по родителям");
+  const found = findBoardSyncTool({ root: board, env: {} });
+  assert.ok(found && !found.missing, "инструмент в корне репозитория не найден");
+  assert.equal(found.source, "auto-parent", "инструмент найден выше доски");
+  assert.equal(found.path, fs.realpathSync(path.join(path.dirname(board), "tools", "kanban_sync.mjs")));
+  assert.equal(found.toolRoot, fs.realpathSync(path.dirname(board)));
+
+  const refreshed = await syncBoard({ root: board, env: {} });
+  assert.equal(refreshed.ok, true, refreshed.message);
+  assert.equal(fs.readFileSync(path.join(board, "BOARD.md"), "utf8").split("\n")[0], "# BOARD — backend", "метка доски — путь от корня репозитория");
+  assert.ok(refreshed.snapshot, "снапшот пишется в подкаталожную доску");
+
+  const checked = await syncBoard({ root: board, mode: "check", env: {} });
+  assert.equal(checked.ok, true, checked.message);
+});
+
+await check("корневая доска: метка «.» — нормальный вывод инструмента, а не потеря заголовка", async () => {
+  const root = makeBoard();
+  const refreshed = await syncBoard({ root, env: {} });
+  assert.equal(refreshed.ok, true, refreshed.message);
+  const firstLine = fs.readFileSync(path.join(root, "BOARD.md"), "utf8").split("\n")[0];
+  assert.equal(firstLine, "# BOARD — .", "инструмент для корневой доски печатает метку .");
+  assert.equal(refreshed.metadata.titleEmpty, false, "«.» — не пустой заголовок");
+  assert.equal(refreshed.metadata.title, "# BOARD — .");
 });
 
 await check("интерпретатор выбирается по расширению", async () => {
@@ -95,9 +151,14 @@ await check("интерпретатор выбирается по расшире
   assert.equal(interpreterFor("/x/kanban_sync.mjs").command, process.execPath);
 });
 
-await check("аргументы: пересборка --all, сверка --all --check", async () => {
-  assert.deepEqual(boardSyncArgs("refresh", "/board"), ["--all", "--dir", "/board"]);
-  assert.deepEqual(boardSyncArgs("check", "/board"), ["--all", "--check", "--dir", "/board"]);
+await check("аргументы: только --dir доски (и --check для сверки), без --all на все доски", async () => {
+  assert.deepEqual(boardSyncArgs("refresh", "/board"), ["--dir", "/board"]);
+  assert.deepEqual(boardSyncArgs("check", "/board"), ["--dir", "/board", "--check"]);
+  // Доска внутри корня инструмента — путь относительно него, как ждёт aif-project.
+  assert.deepEqual(boardSyncArgs("refresh", "/repo/backend", "/repo"), ["--dir", "backend"]);
+  assert.deepEqual(boardSyncArgs("check", "/repo/backend", "/repo"), ["--dir", "backend", "--check"]);
+  assert.deepEqual(boardSyncArgs("refresh", "/repo", "/repo"), ["--dir", "."]);
+  assert.deepEqual(boardSyncArgs("refresh", "/elsewhere/board", "/repo"), ["--dir", "/elsewhere/board"], "чужая доска — абсолютным путём");
   const tool = { command: "node", prefixArgs: [], path: "/board/tools/kanban_sync.mjs" };
   assert.match(describeCommand(tool, ["--all"]), /kanban_sync\.mjs --all$/);
 });
@@ -109,7 +170,7 @@ await check("пересборка зовёт внешний инструмент
   assert.equal(run.ok, true, run.stderr);
   assert.equal(run.code, 0);
   const board = readBoard(root);
-  assert.ok(board && board.includes("# BOARD —"), "BOARD.md не создан внешним инструментом");
+  assert.ok(board && board.includes("# BOARD — ."), "BOARD.md не создан внешним инструментом");
   assert.match(board, /#001 \[todo\] Первая — session-abc/, "в отчёте нет карточки с владельцем");
   const checkRun = await runBoardSync({ root, tool, mode: "check" });
   assert.equal(checkRun.ok, true, "сверка сразу после пересборки должна проходить");
@@ -190,19 +251,25 @@ await check("дифф без снапшота честно говорит, чт�
   assert.equal(diff.available, false);
 });
 
-await check("метаданные: потерянный заголовок и пропавшие владельцы", async () => {
+await check("метаданные: пустой заголовок и пропавшие владельцы", async () => {
   const root = makeBoard();
   const tool = findBoardSyncTool({ root, env: {} });
   await runBoardSync({ root, tool, mode: "refresh" });
   const healthy = boardMetadata(root);
-  assert.equal(healthy.titleLost, false);
+  assert.equal(healthy.titleEmpty, false, "сгенерированный заголовок «# BOARD — .» — норма");
   assert.deepEqual(healthy.ownersMissing, []);
   assert.equal(healthy.ownersChecked, 1, "владелец карточки проверен");
 
-  fs.writeFileSync(path.join(root, BOARD_FILE), "# BOARD — .\n- #001 [todo] Первая — —\n");
+  // Метка есть — это не пустой заголовок.
+  fs.writeFileSync(path.join(root, BOARD_FILE), "# BOARD — backend\n- #001 [todo] Первая — —\n");
+  const labelled = boardMetadata(root);
+  assert.equal(labelled.titleEmpty, false);
+  assert.deepEqual(labelled.ownersMissing, ["session-abc"], "владелец не попал в отчёт");
+
+  // Дефис без метки — инструмент не смог назвать доску: это пустой заголовок.
+  fs.writeFileSync(path.join(root, BOARD_FILE), "# BOARD —\n- #001 [todo] Первая — session-abc\n");
   const broken = boardMetadata(root);
-  assert.equal(broken.titleLost, true, "«BOARD — .» — потерянный заголовок");
-  assert.deepEqual(broken.ownersMissing, ["session-abc"], "владелец не попал в отчёт");
+  assert.equal(broken.titleEmpty, true, "«BOARD —» без метки — пустой заголовок");
 });
 
 await check("syncBoard без инструмента — не ошибка: BOARD просто не ведётся", async () => {
@@ -229,7 +296,7 @@ await check("syncBoard: пересборка снимает снапшот, св
   const tampered = await syncBoard({ root, mode: "check", env: {} });
   assert.equal(tampered.ok, false);
   assert.match(tampered.message, /расходится|затёрт/);
-  assert.equal(tampered.metadata.titleLost, true);
+  assert.equal(tampered.ok, false, "затёртый BOARD не считается успехом");
 });
 
 await check("syncBoard: сбой инструмента не выдаёт себя за успех", async () => {

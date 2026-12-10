@@ -148,7 +148,7 @@ if (asJson) {
   } else {
     console.log("снапшот: ещё не снят (появится после первой пересборки)");
   }
-  if (outcome.metadata?.titleLost) console.log("метаданные: потерян заголовок BOARD («BOARD — .»)");
+  if (outcome.metadata?.titleEmpty) console.log("метаданные: заголовок BOARD пуст («BOARD —» без метки)");
   if (outcome.metadata?.ownersMissing?.length) {
     console.log(`метаданные: в BOARD нет владельцев: ${outcome.metadata.ownersMissing.join(", ")}`);
   }

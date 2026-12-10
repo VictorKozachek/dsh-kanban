@@ -86,9 +86,9 @@ function makeWorld({ broken = false } = {}) {
   return { root, project, home, diag };
 }
 
-function runDoctor(world) {
+function runDoctor(world, extraEnv = {}) {
   const result = spawnSync(process.execPath, [DOCTOR, "--project", world.project, "--json"], {
-    env: { ...process.env, DSH_HOME: world.home, DSH_KANBAN_DIAG_PATH: world.diag },
+    env: { ...process.env, DSH_HOME: world.home, DSH_KANBAN_DIAG_PATH: world.diag, ...extraEnv },
     encoding: "utf8",
   });
   return { status: result.status, report: JSON.parse(result.stdout), stderr: result.stderr };
@@ -182,9 +182,12 @@ console.log("== doctor: BOARD.md и внешний kanban_sync (#100, ТЗ §5.3
 const STUB = path.resolve(import.meta.dirname, "fixtures", "kanban_sync_stub.mjs");
 
 function addSyncTool(world) {
-  fs.mkdirSync(path.join(world.project, "tools"), { recursive: true });
-  fs.copyFileSync(STUB, path.join(world.project, "tools", "kanban_sync.mjs"));
-  const run = spawnSync(process.execPath, [STUB, "--all", "--dir", world.project], { encoding: "utf8" });
+  const tool = path.join(world.project, "tools", "kanban_sync.mjs");
+  fs.mkdirSync(path.dirname(tool), { recursive: true });
+  fs.copyFileSync(STUB, tool);
+  // Генерируем отчёт тем же файлом: инструмент определяет свой корень по
+  // собственному пути, как настоящий `kanban_sync.py`.
+  const run = spawnSync(process.execPath, [tool, "--dir", world.project], { encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
 }
 
@@ -231,6 +234,64 @@ await check("BOARD отсутствует при найденном инстру
   assert.equal(item.level, "warn", JSON.stringify(item));
   assert.match(item.fix, /board-refresh/);
   assert.equal(status, 1);
+});
+
+await check("метка «.» корневой доски — норма, а «BOARD —» без метки — warn", async () => {
+  const world = makeWorld();
+  addSyncTool(world);
+  const first = fs.readFileSync(path.join(world.project, "BOARD.md"), "utf8").split("\n")[0];
+  assert.equal(first, "# BOARD — .", "заглушка повторяет вывод инструмента для корневой доски");
+  const { report: okReport } = runDoctor(world);
+  const okItem = okReport.checks.find((entry) => entry.name === "BOARD");
+  assert.equal(okItem.level, "ok", JSON.stringify(okItem));
+
+  // Инструмент, который сам печатает пустой заголовок: сверка с карточками
+  // проходит, поэтому это warn, а не fail.
+  const emptyWorld = makeWorld();
+  const tool = path.join(emptyWorld.project, "tools", "kanban_sync.mjs");
+  fs.mkdirSync(path.dirname(tool), { recursive: true });
+  fs.copyFileSync(STUB, tool);
+  const generated = spawnSync(process.execPath, [tool, "--dir", emptyWorld.project], {
+    encoding: "utf8",
+    env: { ...process.env, STUB_EMPTY_TITLE: "1" },
+  });
+  assert.equal(generated.status, 0, generated.stderr);
+  assert.equal(fs.readFileSync(path.join(emptyWorld.project, "BOARD.md"), "utf8").split("\n")[0], "# BOARD — ");
+
+  // Тот же инструмент должен ответить и на --check: передаём ему режим через env.
+  const { status, report } = runDoctor(emptyWorld, { STUB_EMPTY_TITLE: "1" });
+  const item = report.checks.find((entry) => entry.name === "BOARD");
+  assert.equal(item.level, "warn", JSON.stringify(item));
+  assert.match(item.detail, /заголовок BOARD пуст/);
+  assert.equal(status, 1, "пустой заголовок — предупреждение, а не ошибка");
+});
+
+await check("доска в подкаталоге: инструмент в корне репозитория виден doctor", async () => {
+  const world = makeWorld();
+  const sub = path.join(world.project, "backend");
+  fs.mkdirSync(path.join(sub, ".kanban", "tasks"), { recursive: true });
+  fs.writeFileSync(
+    path.join(sub, ".kanban", "tasks", "001.md"),
+    ['---', 'id: "001"', 'title: Подкаталожная', 'status: todo', 'owner: ""', '---', ""].join("\n"),
+  );
+  const subTool = path.join(world.project, "tools", "kanban_sync.mjs");
+  fs.mkdirSync(path.dirname(subTool), { recursive: true });
+  fs.copyFileSync(STUB, subTool);
+  const git = (...gitArgs) =>
+    spawnSync("git", ["-C", world.project, ...gitArgs], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  git("add", "-A");
+  git("commit", "-qm", "sub-board");
+  const sync = spawnSync(process.execPath, [subTool, "--dir", sub], { encoding: "utf8" });
+  assert.equal(sync.status, 0, sync.stderr);
+
+  const result = spawnSync(process.execPath, [DOCTOR, "--project", sub, "--json"], {
+    env: { ...process.env, DSH_HOME: world.home, DSH_KANBAN_DIAG_PATH: world.diag },
+    encoding: "utf8",
+  });
+  const report = JSON.parse(result.stdout);
+  const item = report.checks.find((entry) => entry.name === "BOARD");
+  assert.equal(item.level, "ok", JSON.stringify(item));
+  assert.match(item.detail, /расхождений нет/, "инструмент из корня репозитория должен найтись");
 });
 
 console.log(`\nвсего: ${passed} ok, ${failed} провал(ов)`);

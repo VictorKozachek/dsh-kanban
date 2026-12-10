@@ -82,7 +82,7 @@ function compact(outcome) {
       snapshotAt: outcome.diff?.snapshotAt ?? "",
     },
     metadata: {
-      titleLost: outcome.metadata?.titleLost === true,
+      titleEmpty: outcome.metadata?.titleEmpty === true,
       ownersMissing: Array.isArray(outcome.metadata?.ownersMissing) ? outcome.metadata.ownersMissing.slice(0, 5) : [],
     },
   };

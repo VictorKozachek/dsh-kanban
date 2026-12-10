@@ -2334,8 +2334,8 @@ fi
 
 if ( cd "$board_repo" && ./bin/task-move.sh 001 in-progress --owner sess-b --role worker --force >"$WORK/board1" 2>&1 ) &&
    grep -q "#001" "$board_repo/BOARD.md" && grep -q "sess-b" "$board_repo/BOARD.md" &&
-   grep -q "^# BOARD — board" "$board_repo/BOARD.md"; then
-  pass "move пересобирает BOARD внешним kanban_sync: карточка, владелец и заголовок в отчёте"
+   grep -q '^# BOARD — \.$' "$board_repo/BOARD.md"; then
+  pass "move пересобирает BOARD внешним kanban_sync: карточка, владелец и метка «.» корневой доски"
 else
   fail "BOARD после move: $(cat "$WORK/board1" 2>/dev/null | tail -3); $(head -3 "$board_repo/BOARD.md" 2>/dev/null)"
 fi
@@ -2354,8 +2354,8 @@ fi
 printf '# BOARD — .\n' > "$board_repo/BOARD.md"
 board_code=0
 ( cd "$board_repo" && ./bin/board-refresh.sh --check >"$WORK/board3" 2>&1 ) || board_code=$?
-if [[ "$board_code" == "1" ]] && grep -q "затёрт" "$WORK/board3" && grep -q "BOARD — ." "$WORK/board3"; then
-  pass "затёртый BOARD виден: --check код 1, дифф снапшота и потерянный заголовок"
+if [[ "$board_code" == "1" ]] && grep -q "затёрт" "$WORK/board3" && ! grep -q "потерян заголовок" "$WORK/board3"; then
+  pass "затёртый BOARD виден диффом (--check код 1), метка «.» ложной ошибкой не считается"
 else
   fail "затирание: код $board_code, $(tail -3 "$WORK/board3")"
 fi
@@ -2365,6 +2365,41 @@ if ( cd "$board_repo" && ./bin/board-refresh.sh >"$WORK/board4" 2>&1 ) &&
   pass "пересборка возвращает честный BOARD, --check снова 0"
 else
   fail "восстановление BOARD: $(tail -2 "$WORK/board4")"
+fi
+
+# Раскладка aif-project: инструмент в корне репозитория, доска — подкаталог.
+board_layout="$WORK/board-layout"
+mkdir -p "$board_layout/backend/bin" "$board_layout/backend/dsh-kanban/lib" \
+         "$board_layout/bin" "$board_layout/dsh-kanban/lib" "$board_layout/tools"
+( cd "$board_layout" &&
+  git init -q -b main . &&
+  git config user.email test@example.com &&
+  git config user.name test &&
+  printf 'worktrees/\n.kanban/.sync/\n' > .gitignore &&
+  cp -p "$ROOT/bin/task-new.sh" "$ROOT/bin/task-move.sh" \
+    "$ROOT/bin/board-refresh.sh" "$ROOT/bin/board-refresh.mjs" "$ROOT/bin/node.sh" \
+    "$ROOT/bin/task-usage.sh" bin/ &&
+  cp -p "$ROOT/dsh-kanban/lib/watcher-core.js" "$ROOT/dsh-kanban/lib/board-md.js" dsh-kanban/lib/ &&
+  cp -p "$ROOT/bin/board-refresh.sh" "$ROOT/bin/board-refresh.mjs" "$ROOT/bin/node.sh" \
+    "$ROOT/bin/task-move.sh" "$ROOT/bin/task-usage.sh" backend/bin/ &&
+  cp -p "$ROOT/dsh-kanban/lib/watcher-core.js" "$ROOT/dsh-kanban/lib/board-md.js" backend/dsh-kanban/lib/ &&
+  cp -p "$ROOT/dsh-kanban/test/fixtures/kanban_sync_stub.mjs" tools/kanban_sync.mjs &&
+  git add . && git commit -qm init )
+mkdir -p "$board_layout/backend/.kanban/tasks"
+printf -- "---\nid: \"001\"\ntitle: Подкаталожная доска\nstatus: todo\nowner: \"sess-l\"\nrole: worker\n---\n" \
+  > "$board_layout/backend/.kanban/tasks/001.md"
+if ( cd "$board_layout/backend" && ./bin/task-move.sh 001 in-progress --owner sess-l --role worker >"$WORK/board9" 2>&1 ) &&
+   grep -q "#001" "$board_layout/backend/BOARD.md" &&
+   grep -q '^# BOARD — backend$' "$board_layout/backend/BOARD.md" &&
+   [[ ! -f "$board_layout/BOARD.md" ]]; then
+  pass "доска в подкаталоге: инструмент найден в корне репозитория, отчёт с меткой backend"
+else
+  fail "подкаталожная доска: $(tail -3 "$WORK/board9" 2>/dev/null); $(head -3 "$board_layout/backend/BOARD.md" 2>/dev/null)"
+fi
+if ( cd "$board_layout/backend" && ./bin/board-refresh.sh --check >"$WORK/board10" 2>&1 ); then
+  pass "подкаталожная доска: kanban_sync --check = 0 после move"
+else
+  fail "--check подкаталожной доски: код $?, $(tail -2 "$WORK/board10")"
 fi
 
 # --no-board не запускает внешний инструмент.

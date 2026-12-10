@@ -198,8 +198,10 @@ if (unknownStatuses.length > 0) {
         `kanban_sync --check: расхождения с карточками (код ${check.code}): ${firstLine(check.stderr || check.stdout)}`,
         "пересоберите отчёт: bin/board-refresh.sh",
       );
-    } else if (meta.titleLost) {
-      add("fail", "BOARD", "потерян заголовок BOARD («BOARD — .»)", "пересоберите отчёт: bin/board-refresh.sh");
+    } else if (meta.titleEmpty) {
+      // Метка «.» у корневой доски — нормальный вывод инструмента, поэтому
+      // пустым заголовком считаем только «# BOARD —» без метки (warn, не fail).
+      add("warn", "BOARD", "заголовок BOARD пуст («BOARD —» без метки)", "пересоберите отчёт: bin/board-refresh.sh");
     } else if (meta.ownersMissing.length > 0) {
       add(
         "warn",

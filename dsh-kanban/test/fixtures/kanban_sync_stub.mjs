@@ -5,13 +5,18 @@
  * Плагин BOARD не генерирует — источник `aif-project/tools/kanban_sync.py`.
  * Здесь его поведение воспроизводится ровно в нужном объёме:
  *
- *   node kanban_sync_stub.mjs --all [--dir DIR]        # пересобрать BOARD.md
- *   node kanban_sync_stub.mjs --all --check [--dir DIR] # сверить, код 1 при расхождении
+ *   node kanban_sync_stub.mjs --dir DIR          # пересобрать BOARD.md доски
+ *   node kanban_sync_stub.mjs --dir DIR --check  # сверить, код 1 при расхождении
+ *
+ * Раскладка как в aif-project: инструмент лежит в корне репозитория
+ * (`tools/kanban_sync.mjs`), доски — подкаталоги, и метка доски — путь от корня
+ * (`backend`), а у корневой доски — `.` (как в kanban_sync.py:295).
  *
  * Переменные окружения для тестов:
  *   STUB_FAIL=1      — упасть (stderr + код 2), проверка «move не ломается»;
  *   STUB_SLEEP_MS=N  — проспать N мс (проверка таймаута);
- *   STUB_NO_OWNER=1  — не печатать владельцев (проверка метаданных BOARD).
+ *   STUB_NO_OWNER=1  — не печатать владельцев (проверка метаданных BOARD);
+ *   STUB_EMPTY_TITLE=1 — печатать «# BOARD —» без метки (пустой заголовок).
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -21,10 +26,24 @@ const flagValue = (name) => {
   const index = args.indexOf(name);
   return index >= 0 ? args[index + 1] : "";
 };
-const boardRoot = path.resolve(flagValue("--dir") || process.cwd());
+// Корень «репозитория» — каталог над tools/, как у aif-project (`Path(__file__).parents[1]`).
+const TOOL_ROOT = path.dirname(path.dirname(fs.realpathSync(process.argv[1])));
+let boardRoot = path.resolve(TOOL_ROOT, flagValue("--dir") || ".");
+// На macOS /tmp — симлинк: приводим к реальному пути, иначе метка «уезжает»
+// относительно корня инструмента.
+try {
+  boardRoot = fs.realpathSync(boardRoot);
+} catch {
+  /* каталога нет — ниже это станет ошибкой */
+}
+const label = path.relative(TOOL_ROOT, boardRoot) || ".";
 const tasksDir = path.join(boardRoot, ".kanban", "tasks");
 const boardFile = path.join(boardRoot, "BOARD.md");
 
+if (!args.includes("--dir") && !args.includes("--all")) {
+  console.error("kanban_sync stub: нужен --dir или --all");
+  process.exit(2);
+}
 if (process.env.STUB_FAIL === "1") {
   console.error("kanban_sync stub: смоделированный сбой генератора");
   process.exit(2);
@@ -65,7 +84,8 @@ const STATUSES = ["backlog", "todo", "in-progress", "in-review", "testing", "rea
 const counts = Object.fromEntries(STATUSES.map((status) => [status, 0]));
 for (const card of cards) if (counts[card.status] !== undefined) counts[card.status] += 1;
 
-const lines = [`# BOARD — ${path.basename(boardRoot)}`, "", "## Счётчики", ""];
+const titleLabel = process.env.STUB_EMPTY_TITLE === "1" ? "" : label;
+const lines = [`# BOARD — ${titleLabel}`, "", "## Счётчики", ""];
 for (const status of STATUSES) lines.push(`- ${status}: ${counts[status]}`);
 lines.push("", "## Карточки", "");
 for (const card of cards) {

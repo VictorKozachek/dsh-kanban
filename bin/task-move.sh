@@ -496,18 +496,38 @@ fi
 
 # BOARD.md после move (#100, ТЗ §5.3): плагин отчёт не генерирует — зовёт
 # внешний `kanban_sync` проекта, если он есть, и сообщает, если пересборка не
-# удалась. Основной чекаут — потому что BOARD.md (и внешний инструмент) живут в
-# нём; в рабочем дереве карточка ещё не слита, и отчёт её видеть не должен.
+# удалась.
+#
+# В рабочем дереве отчёт не трогаем: карточка ещё не слита, и BOARD основного
+# чекаута её видеть не должен (worktree отличается тем, что `.git` — файл, а не
+# каталог). Инструмент ищем в самой доске и у старших каталогов до корня
+# репозитория: в aif-project `tools/kanban_sync.py` лежит в корне репозитория, а
+# доски (`backend`, `frontend`, …) — подкаталоги, и `--dir` принимает путь доски.
 refresh_board() {
   (( DO_BOARD == 1 )) || return 0
-  [[ -d "$ROOT/.git" ]] || return 0
-  if [[ -z "${KANBAN_BOARD_SYNC:-}" ]] &&
-     [[ ! -f "$ROOT/tools/kanban_sync.py" ]] &&
-     [[ ! -f "$ROOT/.kanban/tools/kanban_sync.py" ]] &&
-     [[ ! -f "$ROOT/tools/kanban_sync.mjs" ]] &&
-     [[ ! -f "$ROOT/tools/kanban_sync.sh" ]]; then
-    return 0
+  local top="" dir="" found=0
+  top="$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null || true)"
+  [[ -n "$top" ]] || return 0
+  [[ -f "$top/.git" ]] && return 0   # рабочее дерево: карточка ещё не слита
+  if [[ -n "${KANBAN_BOARD_SYNC:-}" ]]; then
+    found=1
+  else
+    dir="$ROOT"
+    while :; do
+      if [[ -f "$dir/tools/kanban_sync.py" ]] ||
+         [[ -f "$dir/tools/kanban_sync.sh" ]] ||
+         [[ -f "$dir/tools/kanban_sync.mjs" ]] ||
+         [[ -f "$dir/tools/kanban_sync.js" ]] ||
+         [[ -f "$dir/.kanban/tools/kanban_sync.py" ]]; then
+        found=1
+        break
+      fi
+      [[ "$dir" == "$top" ]] && break
+      [[ "$dir" == "/" ]] && break
+      dir="$(dirname "$dir")"
+    done
   fi
+  (( found == 1 )) || return 0
   local node output code=0
   if [[ -x "$ROOT/bin/node.sh" ]] || [[ -f "$ROOT/bin/node.sh" ]]; then
     node="$("$ROOT/bin/node.sh" --which 2>/dev/null || true)"
