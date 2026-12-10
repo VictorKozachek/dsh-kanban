@@ -42,6 +42,15 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# Board-wide lock (ТЗ §5.1): task-commit тоже writer карточки/BOARD.
+if [[ -f "$ROOT/bin/board-lock.mjs" ]]; then
+  BOARD_LOCK_NODE="${NODE_BIN:-node}"
+  if ! BOARD_LOCK_TOKEN="$("$BOARD_LOCK_NODE" "$ROOT/bin/board-lock.mjs" acquire --root "$ROOT" --session "${DSH_SESSION_ID:-}" --ttl "${KANBAN_BOARD_LOCK_TTL:-120}")"; then
+    exit 3
+  fi
+  trap '"$BOARD_LOCK_NODE" "$ROOT/bin/board-lock.mjs" release --root "$ROOT" --token "$BOARD_LOCK_TOKEN" >/dev/null 2>&1 || true' EXIT
+fi
+
 usage() {
   # Весь заголовочный комментарий, кроме shebang и строки `set -euo pipefail`.
   sed -n '3,/^set -euo pipefail/p' "$0" | sed -e 's/^# \{0,1\}//' -e '$d'
