@@ -30,11 +30,14 @@
 
 ## Формат
 
+Допустимые статусы: `backlog | todo | in-progress | in-review | testing | ready | merged | blocked | dropped`.
+Неизвестный статус — ошибка `unknown_status`; `review` временно принимается как `in-review` с предупреждением.
+
 ```markdown
 ---
 id: "007"
 title: Короткое название задачи
-status: todo            # backlog | todo | in-progress | in-review | testing | ready | merged | blocked
+status: todo
 owner: ""               # id сессии, которая держит карточку ($DSH_SESSION_ID)
 role: ""                # worker | reviewer | verifier | dispatcher
 spec: ""                # ссылка на спецификацию: .kanban/specs/<NNN>.md
