@@ -2314,7 +2314,7 @@ make_board_repo() {
     git init -q -b main . &&
     git config user.email test@example.com &&
     git config user.name test &&
-    printf 'worktrees/\n.kanban/.sync/\n' > .gitignore &&
+    printf 'worktrees/\n**/.kanban/.sync/\n**/.kanban/.locks/\n' > .gitignore &&
     cp -p "$ROOT/bin/task-new.sh" "$ROOT/bin/task-move.sh" \
       "$ROOT/bin/board-refresh.sh" "$ROOT/bin/board-refresh.mjs" "$ROOT/bin/node.sh" \
       "$ROOT/bin/task-usage.sh" bin/ &&
@@ -2350,6 +2350,37 @@ else
   fail "нет снапшота .kanban/.sync/board-snapshot.json"
 fi
 
+# #104: карточка и BOARD — одним коммитом, дерево после move чистое.
+if [[ -z "$(git -C "$board_repo" status --porcelain)" ]]; then
+  pass "#104: после move дерево чистое (карточка и BOARD закоммичены)"
+else
+  fail "#104: грязное дерево после move: $(git -C "$board_repo" status --porcelain | head -3 | tr '\n' ' ')"
+fi
+move_files="$(git -C "$board_repo" show --name-only --format= HEAD | tr '\n' ' ')"
+if [[ "$move_files" == *".kanban/tasks/001.md"* && "$move_files" == *"BOARD.md"* ]]; then
+  pass "#104: один коммит несёт карточку и BOARD.md ($move_files)"
+else
+  fail "#104: в коммите нет обоих путей: $move_files"
+fi
+
+# Чужая правка в дереве не должна уехать вместе с карточкой (нет git add -A).
+printf 'local change\n' >> "$board_repo/app.txt"
+if ( cd "$board_repo" && ./bin/task-move.sh 001 in-review --role worker >"$WORK/board11" 2>&1 ); then
+  moved_files="$(git -C "$board_repo" show --name-only --format= HEAD | tr '\n' ' ')"
+  if [[ "$moved_files" == *"app.txt"* ]]; then
+    fail "#104: чужая правка попала в коммит move"
+  elif [[ -z "$(git -C "$board_repo" status --porcelain -- app.txt)" ]]; then
+    fail "#104: чужая правка потерялась из дерева"
+  elif [[ "$moved_files" == *".kanban/tasks/001.md"* && "$moved_files" == *"BOARD.md"* ]]; then
+    pass "#104: второй move тоже коммитит карточку и BOARD, чужая правка остаётся в дереве"
+  else
+    fail "#104: второй коммит без карточки/BOARD: $moved_files"
+  fi
+else
+  fail "#104: второй move упал: $(tail -2 "$WORK/board11")"
+fi
+git -C "$board_repo" checkout -- app.txt
+
 # Ручная правка отчёта: сверка падает и показывает следы затирания.
 printf '# BOARD — .\n' > "$board_repo/BOARD.md"
 board_code=0
@@ -2375,7 +2406,7 @@ mkdir -p "$board_layout/backend/bin" "$board_layout/backend/dsh-kanban/lib" \
   git init -q -b main . &&
   git config user.email test@example.com &&
   git config user.name test &&
-  printf 'worktrees/\n.kanban/.sync/\n' > .gitignore &&
+  printf 'worktrees/\n**/.kanban/.sync/\n**/.kanban/.locks/\n' > .gitignore &&
   cp -p "$ROOT/bin/task-new.sh" "$ROOT/bin/task-move.sh" \
     "$ROOT/bin/board-refresh.sh" "$ROOT/bin/board-refresh.mjs" "$ROOT/bin/node.sh" \
     "$ROOT/bin/task-usage.sh" bin/ &&
@@ -2401,6 +2432,12 @@ if ( cd "$board_layout/backend" && ./bin/board-refresh.sh --check >"$WORK/board1
 else
   fail "--check подкаталожной доски: код $?, $(tail -2 "$WORK/board10")"
 fi
+if [[ -z "$(git -C "$board_layout" status --porcelain)" ]] &&
+   git -C "$board_layout" show --name-only --format= HEAD | grep -qx "backend/BOARD.md"; then
+  pass "#104: подкаталожная доска коммитит card+BOARD, дерево чистое"
+else
+  fail "#104: подкаталожная доска: $(git -C "$board_layout" status --porcelain | head -3 | tr '\n' ' ')"
+fi
 
 # --no-board не запускает внешний инструмент.
 board_repo2="$WORK/board-noboard"
@@ -2411,6 +2448,12 @@ if [[ ! -f "$board_repo2/BOARD.md" ]]; then
   pass "--no-board: внешний kanban_sync не вызывается"
 else
   fail "--no-board всё равно пересобрал BOARD"
+fi
+noboard_files="$(git -C "$board_repo2" show --name-only --format= HEAD | tr '\n' ' ')"
+if [[ "$noboard_files" == *".kanban/tasks/001.md"* && "$noboard_files" != *"BOARD.md"* ]]; then
+  pass "#104: без пересборки коммитится только карточка"
+else
+  fail "#104: --no-board коммит: $noboard_files"
 fi
 
 # Сбой внешнего инструмента не ломает move: предупреждение, карточка переехала.
@@ -2424,6 +2467,12 @@ if [[ "$board_code" == "0" ]] && grep -q "^status: in-progress" "$board_repo3/.k
   pass "сбой kanban_sync: move выполнен, предупреждение видно, карточка переехала"
 else
   fail "сбой инструмента: код $board_code, $(tail -3 "$WORK/board6")"
+fi
+failed_files="$(git -C "$board_repo3" show --name-only --format= HEAD | tr '\n' ' ')"
+if [[ "$failed_files" == *".kanban/tasks/001.md"* && "$failed_files" != *"BOARD.md"* ]]; then
+  pass "#104: при сбое инструмента коммитится только карточка"
+else
+  fail "#104: сбой инструмента, коммит: $failed_files"
 fi
 
 # Нет внешнего инструмента — BOARD просто не ведётся, это не ошибка.

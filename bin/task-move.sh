@@ -503,6 +503,8 @@ fi
 # каталог). Инструмент ищем в самой доске и у старших каталогов до корня
 # репозитория: в aif-project `tools/kanban_sync.py` лежит в корне репозитория, а
 # доски (`backend`, `frontend`, …) — подкаталоги, и `--dir` принимает путь доски.
+BOARD_REFRESHED=0
+
 refresh_board() {
   (( DO_BOARD == 1 )) || return 0
   local top="" dir="" found=0
@@ -540,26 +542,57 @@ refresh_board() {
   # Старый проект без обновлённого bin/: просто некому пересобирать BOARD.
   [[ -f "$ROOT/bin/board-refresh.mjs" ]] || return 0
   # Замок доски уже держит этот вызов task-move, поэтому --no-lock.
-  output="$("$node" "$ROOT/bin/board-refresh.mjs" --root "$ROOT" --no-lock --quiet 2>&1)" || code=$?
+  # Снапшот — служебный файл: если проект его не игнорирует, не пишем, чтобы не
+  # оставлять грязное дерево (иначе оно всплывёт в коммите или у task-commit).
+  # Флаг — строкой, а не массивом: пустой массив под `set -u` в bash 3.2 падает.
+  local snapshot_flag=""
+  git -C "$ROOT" check-ignore -q -- ".kanban/.sync/board-snapshot.json" 2>/dev/null || snapshot_flag="--no-snapshot"
+  output="$("$node" "$ROOT/bin/board-refresh.mjs" --root "$ROOT" --no-lock --quiet ${snapshot_flag:+"$snapshot_flag"} 2>&1)" || code=$?
   if (( code != 0 )); then
     echo "предупреждение: BOARD.md не пересобран (код $code): ${output:-нет вывода}" >&2
+  else
+    BOARD_REFRESHED=1
   fi
   return 0
 }
 
+# Путь BOARD.md, который надо взять в коммит вместе с карточкой (#104).
+#
+# Только «свой» отчёт: пересобранный в этом же вызове внешним sync, лежащий в
+# доске и не игнорируемый (игнорируемый BOARD — личное дело проекта, его не
+# коммитим). Пустой ответ — брать нечего.
+board_commit_path() {
+  (( BOARD_REFRESHED == 1 )) || return 1
+  [[ -f "$ROOT/BOARD.md" ]] || return 1
+  git -C "$ROOT" check-ignore -q -- BOARD.md 2>/dev/null && return 1
+  printf '%s' "BOARD.md"
+}
+
 # Смена статуса должна уехать в ветку вместе с задачей: иначе слияние принесёт
-# в основной чекаут карточку со старым статусом. Коммитим ТОЛЬКО карточку.
+# в основной чекаут карточку со старым статусом.
+#
+# Сначала пересобираем BOARD внешним sync (#100), затем коммитим карточку и
+# BOARD ОДНИМ коммитом по явным путям (#104, ТЗ §5.8) — без `git add -A`: чужие
+# и служебные файлы в коммит не попадают, дерево после move остаётся чистым.
+refresh_board
+
 if (( DO_COMMIT == 1 )) && git -C "$ROOT" rev-parse --show-toplevel >/dev/null 2>&1; then
-  relative=".kanban/tasks/$id.md"
-  if git -C "$ROOT" add -- "$relative" >/dev/null 2>&1 &&
-     git -C "$ROOT" commit -q -m "kanban($id): $status" -- "$relative" >/dev/null 2>&1; then
-    echo "задача $id → $status ($card), карточка закоммичена"
-    refresh_board
+  card_relative=".kanban/tasks/$id.md"
+  commit_paths=("$card_relative")
+  if board_relative="$(board_commit_path)"; then
+    commit_paths+=("$board_relative")
+  fi
+  if git -C "$ROOT" add -- "${commit_paths[@]}" >/dev/null 2>&1 &&
+     git -C "$ROOT" commit -q -m "kanban($id): $status" -- "${commit_paths[@]}" >/dev/null 2>&1; then
+    if (( ${#commit_paths[@]} > 1 )); then
+      echo "задача $id → $status ($card), карточка и ${commit_paths[1]} закоммичены"
+    else
+      echo "задача $id → $status ($card), карточка закоммичена"
+    fi
     exit 0
   fi
   echo "предупреждение: карточка изменена, но не закоммичена (нет git identity или нечего коммитить)" >&2
-  echo "             закоммитьте вручную: git add $relative && git commit -m 'kanban($id): $status'" >&2
+  echo "             закоммитьте вручную: git add ${commit_paths[*]} && git commit -m 'kanban($id): $status'" >&2
 fi
 
 echo "задача $id → $status ($card)"
-refresh_board
