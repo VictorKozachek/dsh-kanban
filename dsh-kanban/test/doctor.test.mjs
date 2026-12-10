@@ -9,6 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
+import { writeSnapshot } from "../lib/board-md.js";
+
 const DOCTOR = path.resolve(import.meta.dirname, "..", "..", "bin", "doctor.mjs");
 let passed = 0;
 let failed = 0;
@@ -173,6 +175,62 @@ await check("все девять статусов — проверка зелё�
   const check7 = report.checks.find((item) => item.name === "статусы");
   assert.equal(check7.level, "ok", JSON.stringify(check7));
   assert.equal(status, 0);
+});
+
+console.log("== doctor: BOARD.md и внешний kanban_sync (#100, ТЗ §5.3)");
+
+const STUB = path.resolve(import.meta.dirname, "fixtures", "kanban_sync_stub.mjs");
+
+function addSyncTool(world) {
+  fs.mkdirSync(path.join(world.project, "tools"), { recursive: true });
+  fs.copyFileSync(STUB, path.join(world.project, "tools", "kanban_sync.mjs"));
+  const run = spawnSync(process.execPath, [STUB, "--all", "--dir", world.project], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+}
+
+await check("без внешнего kanban_sync проверка BOARD нейтральна", async () => {
+  const world = makeWorld();
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "BOARD");
+  assert.ok(item, "нет проверки BOARD");
+  assert.equal(item.level, "ok", JSON.stringify(item));
+  assert.match(item.detail, /не найден/);
+  assert.equal(status, 0);
+});
+
+await check("BOARD, собранный внешним инструментом, проходит сверку", async () => {
+  const world = makeWorld();
+  addSyncTool(world);
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "BOARD");
+  assert.equal(item.level, "ok", JSON.stringify(item));
+  assert.match(item.detail, /расхождений нет/);
+  assert.equal(status, 0);
+});
+
+await check("затёртый BOARD — fail с диффом снапшота", async () => {
+  const world = makeWorld();
+  addSyncTool(world);
+  const boardText = fs.readFileSync(path.join(world.project, "BOARD.md"), "utf8");
+  writeSnapshot(world.project, { text: boardText, tool: { path: "tools/kanban_sync.mjs" }, command: "stub" });
+  fs.writeFileSync(path.join(world.project, "BOARD.md"), "# BOARD — .\n");
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "BOARD");
+  assert.equal(item.level, "fail", JSON.stringify(item));
+  assert.match(item.detail, /затёрт/);
+  assert.match(item.fix, /board-refresh/);
+  assert.equal(status, 2);
+});
+
+await check("BOARD отсутствует при найденном инструменте — warn", async () => {
+  const world = makeWorld();
+  fs.mkdirSync(path.join(world.project, "tools"), { recursive: true });
+  fs.copyFileSync(STUB, path.join(world.project, "tools", "kanban_sync.mjs"));
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "BOARD");
+  assert.equal(item.level, "warn", JSON.stringify(item));
+  assert.match(item.fix, /board-refresh/);
+  assert.equal(status, 1);
 });
 
 console.log(`\nвсего: ${passed} ok, ${failed} провал(ов)`);

@@ -902,4 +902,93 @@ assert.ok(legacyNote, "нет предупреждения о легаси-си�
 assert.match(collectText(legacyNote).join(" "), /review/, "в предупреждении — синоним");
 assert.match(collectText(legacyNote).join(" "), /in-review/, "в предупреждении — канонический статус");
 
+// ── кнопка BOARD (#100): пересборка внешним kanban_sync ─────────────────────
+// Плагин BOARD не генерирует: кнопка — host-команда `kanbanBoardSync/refresh`,
+// результат (пересобран / отказ / канал недоступен) виден баннером.
+function makeSyncBoard(responses, options = {}) {
+  const remote = makeMoveRemote();
+  const { ctx, captured } = makeContext(remote);
+  const calls = [];
+  if (options.connection !== false) {
+    ctx.connection = {
+      rpc: {
+        call: async (api, endpoint, payload) => {
+          calls.push({ api, endpoint, payload });
+          const next = responses.length > 1 ? responses.shift() : responses[0];
+          return typeof next === "function" ? next(payload) : next;
+        }
+      }
+    };
+  }
+  plugin.apply(ctx);
+  const body = captured.bodies["dsh-kanban"];
+  const syncer = plugin.__internals.createBoardSyncer(ctx.connection);
+  const props = {
+    sessionId: "session-1",
+    t: ctx.locale.bind("kanban"),
+    useSessions: (selector) => selector({ byId: { "session-1": { cwd: "/tmp/project" } } }),
+    loadBoard: (signal) => plugin.__internals.createLoader(remote)("session-1", signal),
+    moveCard: async () => ({ ok: false, message: "" }),
+    syncBoard: (mode, signal) => syncer("session-1", mode, signal)
+  };
+  return { ctx, captured, calls, body, props };
+}
+
+const pickBoardSync = (node) => node.props["data-kanban-board-sync"] === "1";
+
+const syncBoardRun = await makeSyncBoard([
+  { ok: true, value: { ok: true, mode: "refresh", tool: "/tmp/project/tools/kanban_sync.py", message: "BOARD пересобран" } }
+]);
+const afterSync = await drive(syncBoardRun, [
+  (current) => {
+    const button = findNode(current, pickBoardSync);
+    if (!button) return false;
+    assert.equal(collectText(button).join(""), "BOARD", "кнопка подписана BOARD");
+    button.props.onClick(clickEvent());
+    return true;
+  },
+  (current) => Boolean(findNode(current, (node) => node.props["data-kanban-board-notice"] === "ok"))
+]);
+assert.equal(syncBoardRun.calls.length, 1, "кнопка должна вызвать host-команду");
+assert.equal(syncBoardRun.calls[0].endpoint, "kanbanBoardSync/refresh", "endpoint кнопки BOARD");
+// Объект пришёл из песочницы vm: сравниваем по значению, а не по прототипу.
+assert.equal(
+  JSON.stringify(syncBoardRun.calls[0].payload.args.request),
+  JSON.stringify({ sessionId: "session-1", mode: "refresh" })
+);
+assert.ok(collectText(afterSync).join(" | ").includes("BOARD пересобран"), "в баннере должен быть результат");
+
+// Отказ внешнего инструмента — красный баннер с причиной, а не тишина.
+const failedSyncRun = await makeSyncBoard([
+  { ok: true, value: { ok: false, message: "kanban_sync --check: расхождения с карточками" } }
+]);
+const afterFailedSync = await drive(failedSyncRun, [
+  (current) => {
+    const button = findNode(current, pickBoardSync);
+    if (!button) return false;
+    button.props.onClick(clickEvent());
+    return true;
+  },
+  (current) => Boolean(findNode(current, (node) => node.props["data-kanban-board-notice"] === "error"))
+]);
+const failedSyncText = collectText(afterFailedSync).join(" | ");
+assert.ok(failedSyncText.includes("BOARD: не удалось"), "баннер должен сказать, что пересборка не удалась");
+assert.ok(failedSyncText.includes("расхождения"), "в баннере должна быть причина отказа");
+
+// Канала нет (старый профиль) — подсказка про недоступность, а не «не удалось».
+const offlineSyncRun = await makeSyncBoard([], { connection: false });
+const afterOfflineSync = await drive(offlineSyncRun, [
+  (current) => {
+    const button = findNode(current, pickBoardSync);
+    if (!button) return false;
+    button.props.onClick(clickEvent());
+    return true;
+  },
+  (current) => Boolean(findNode(current, (node) => node.props["data-kanban-board-notice"] === "error"))
+]);
+assert.ok(
+  collectText(afterOfflineSync).join(" | ").includes("канал BOARD недоступен"),
+  "без канала кнопка должна объяснить, что он недоступен"
+);
+
 console.log("render.test.mjs: все проверки прошли");

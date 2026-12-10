@@ -50,6 +50,7 @@ fi
 BIN_FILES=(
   task-new.sh task-move.sh task-assign.sh task-commit.sh spec-new.sh
   backlog-fill.sh board-sync.sh board-children.sh board-status.sh board-status.mjs
+  board-refresh.sh board-refresh.mjs
   node.sh doctor.sh doctor.mjs
 )
 
@@ -84,6 +85,8 @@ done
 copy_file "$ROOT/AGENTS.md" "$TARGET/AGENTS.md"
 copy_file "$ROOT/.kanban/tasks/README.md" "$TARGET/.kanban/tasks/README.md"
 copy_file "$ROOT/dsh-kanban/lib/watcher-core.js" "$TARGET/dsh-kanban/lib/watcher-core.js"
+# BOARD.md (#100): bin/board-refresh.mjs и bin/doctor.mjs берут логику отсюда.
+copy_file "$ROOT/dsh-kanban/lib/board-md.js" "$TARGET/dsh-kanban/lib/board-md.js"
 for skill in write-tests review-compat checkin checkout; do
   copy_file "$ROOT/.agents/skills/$skill/SKILL.md" "$TARGET/.agents/skills/$skill/SKILL.md"
 done

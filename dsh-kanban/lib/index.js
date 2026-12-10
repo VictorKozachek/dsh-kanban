@@ -65,6 +65,7 @@ import {
 } from "./card-actions.js";
 import { registerChildrenService } from "./children.js";
 import { registerBoardService } from "./board-service.js";
+import { registerBoardSyncService } from "./board-sync-service.js";
 import { registerRolePresets } from "./presets.js";
 import { isIgnoredPath, isSessionId, pickBoardRoot } from "./watcher-core.js";
 import { resumeInterruptedSessions, resumeSettings } from "./resume.js";
@@ -681,6 +682,8 @@ export function apply(ctx, config = {}) {
     /** Регистрация службы обзора дочерних досок (#059): снимается там же, где канал. */
     let boardRegistration = null;
 let childrenRegistration = null;
+    /** Регистрация службы BOARD (#100): кнопка пересборки отчёта. */
+    let boardSyncRegistration = null;
 
     /**
      * Единый cleanup плагина: отмена доставок и детей, закрытие наблюдателей и
@@ -748,6 +751,12 @@ let childrenRegistration = null;
         log(ctx, "warn", `служба обзора детей не снялась: ${error?.message ?? error}`);
       }
       childrenRegistration = null;
+      try {
+        void boardSyncRegistration?.dispose?.();
+      } catch (error) {
+        log(ctx, "warn", `служба BOARD не снялась: ${error?.message ?? error}`);
+      }
+      boardSyncRegistration = null;
     };
 
     // Регистрация cleanup — через `ctx.effect`: cordis вызывает возвращённый
@@ -824,6 +833,19 @@ let childrenRegistration = null;
       });
     } catch (error) {
       log(ctx, "warn", `служба обзора детей не поднялась: ${error?.message ?? error}`);
+    }
+
+    // Кнопка «BOARD» (#100): пересборка внешним `kanban_sync` и сверка снапшотом.
+    // Плагин BOARD не генерирует — вызывает инструмент проекта, если он есть.
+    try {
+      boardSyncRegistration = registerBoardSyncService(ctx, {
+        resolveSessionCwd: (sessionId) => sessionCwdFromContext(ctx, sessionId),
+        resolveBoardRoot: (cwd) => boardRootOf(cwd),
+        config: { boardSync: config?.boardSync ?? "" },
+        log: (level, message) => log(ctx, level, message),
+      });
+    } catch (error) {
+      log(ctx, "warn", `служба BOARD не поднялась: ${error?.message ?? error}`);
     }
 
     // Эффективные карты ролей: на каждую доску своя, чтобы ревьювер одного

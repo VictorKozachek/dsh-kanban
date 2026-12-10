@@ -21,6 +21,9 @@ echo "== логика доски (парсер, слияние с worktree)"
 echo "== словарь статусов (9 канонических, unknown_status, легаси-синоним)"
 "$NODE" "$ROOT/dsh-kanban/test/statuses.test.mjs"
 
+echo "== BOARD.md: внешний kanban_sync, снапшот и дифф"
+"$NODE" "$ROOT/dsh-kanban/test/board-md.test.mjs"
+
 echo "== рендер доски (регистрация в контексте, колонки, карточки)"
 "$NODE" "$ROOT/dsh-kanban/test/render.test.mjs"
 "$NODE" "$ROOT/dsh-kanban/test/watcher.test.mjs"

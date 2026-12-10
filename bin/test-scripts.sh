@@ -2305,6 +2305,116 @@ else
   fail "dropped → in-progress: код $dict_code, $(cat "$WORK/dict7")"
 fi
 
+echo "== BOARD.md: внешний kanban_sync, снапшот и move (#100, ТЗ §5.3)"
+# Доска с внешним генератором: плагин отчёт не пишет, зовёт `tools/kanban_sync`.
+make_board_repo() {
+  local dir="$1"
+  mkdir -p "$dir/bin" "$dir/dsh-kanban/lib" "$dir/tools"
+  ( cd "$dir" &&
+    git init -q -b main . &&
+    git config user.email test@example.com &&
+    git config user.name test &&
+    printf 'worktrees/\n.kanban/.sync/\n' > .gitignore &&
+    cp -p "$ROOT/bin/task-new.sh" "$ROOT/bin/task-move.sh" \
+      "$ROOT/bin/board-refresh.sh" "$ROOT/bin/board-refresh.mjs" "$ROOT/bin/node.sh" \
+      "$ROOT/bin/task-usage.sh" bin/ &&
+    cp -p "$ROOT/dsh-kanban/lib/watcher-core.js" "$ROOT/dsh-kanban/lib/board-md.js" dsh-kanban/lib/ &&
+    cp -p "$ROOT/dsh-kanban/test/fixtures/kanban_sync_stub.mjs" tools/kanban_sync.mjs &&
+    git add . && git commit -qm init )
+}
+
+board_repo="$WORK/board"
+make_board_repo "$board_repo"
+( cd "$board_repo" && ./bin/task-new.sh "Задача с отчётом" --no-worktree >/dev/null 2>&1 )
+if [[ ! -f "$board_repo/BOARD.md" ]]; then
+  pass "BOARD.md не появляется сам: отчёт генерирует только внешний инструмент"
+else
+  fail "BOARD.md появился до вызова kanban_sync"
+fi
+
+if ( cd "$board_repo" && ./bin/task-move.sh 001 in-progress --owner sess-b --role worker --force >"$WORK/board1" 2>&1 ) &&
+   grep -q "#001" "$board_repo/BOARD.md" && grep -q "sess-b" "$board_repo/BOARD.md" &&
+   grep -q "^# BOARD — board" "$board_repo/BOARD.md"; then
+  pass "move пересобирает BOARD внешним kanban_sync: карточка, владелец и заголовок в отчёте"
+else
+  fail "BOARD после move: $(cat "$WORK/board1" 2>/dev/null | tail -3); $(head -3 "$board_repo/BOARD.md" 2>/dev/null)"
+fi
+if ( cd "$board_repo" && ./bin/board-refresh.sh --check >"$WORK/board2" 2>&1 ); then
+  pass "kanban_sync --check после move: расхождений нет"
+else
+  fail "--check после move: код $?, $(tail -2 "$WORK/board2")"
+fi
+if [[ -f "$board_repo/.kanban/.sync/board-snapshot.json" ]]; then
+  pass "после пересборки снят снапшот BOARD"
+else
+  fail "нет снапшота .kanban/.sync/board-snapshot.json"
+fi
+
+# Ручная правка отчёта: сверка падает и показывает следы затирания.
+printf '# BOARD — .\n' > "$board_repo/BOARD.md"
+board_code=0
+( cd "$board_repo" && ./bin/board-refresh.sh --check >"$WORK/board3" 2>&1 ) || board_code=$?
+if [[ "$board_code" == "1" ]] && grep -q "затёрт" "$WORK/board3" && grep -q "BOARD — ." "$WORK/board3"; then
+  pass "затёртый BOARD виден: --check код 1, дифф снапшота и потерянный заголовок"
+else
+  fail "затирание: код $board_code, $(tail -3 "$WORK/board3")"
+fi
+if ( cd "$board_repo" && ./bin/board-refresh.sh >"$WORK/board4" 2>&1 ) &&
+   ( cd "$board_repo" && ./bin/board-refresh.sh --check >/dev/null 2>&1 ) &&
+   grep -q "#001" "$board_repo/BOARD.md"; then
+  pass "пересборка возвращает честный BOARD, --check снова 0"
+else
+  fail "восстановление BOARD: $(tail -2 "$WORK/board4")"
+fi
+
+# --no-board не запускает внешний инструмент.
+board_repo2="$WORK/board-noboard"
+make_board_repo "$board_repo2"
+( cd "$board_repo2" && ./bin/task-new.sh "Без отчёта" --no-worktree >/dev/null 2>&1 )
+( cd "$board_repo2" && ./bin/task-move.sh 001 in-progress --owner sess-c --role worker --force --no-board >"$WORK/board5" 2>&1 )
+if [[ ! -f "$board_repo2/BOARD.md" ]]; then
+  pass "--no-board: внешний kanban_sync не вызывается"
+else
+  fail "--no-board всё равно пересобрал BOARD"
+fi
+
+# Сбой внешнего инструмента не ломает move: предупреждение, карточка переехала.
+board_repo3="$WORK/board-fail"
+make_board_repo "$board_repo3"
+( cd "$board_repo3" && ./bin/task-new.sh "Сбой отчёта" --no-worktree >/dev/null 2>&1 )
+board_code=0
+( cd "$board_repo3" && STUB_FAIL=1 ./bin/task-move.sh 001 in-progress --owner sess-d --role worker --force >"$WORK/board6" 2>&1 ) || board_code=$?
+if [[ "$board_code" == "0" ]] && grep -q "^status: in-progress" "$board_repo3/.kanban/tasks/001.md" &&
+   grep -q "BOARD.md не пересобран" "$WORK/board6"; then
+  pass "сбой kanban_sync: move выполнен, предупреждение видно, карточка переехала"
+else
+  fail "сбой инструмента: код $board_code, $(tail -3 "$WORK/board6")"
+fi
+
+# Нет внешнего инструмента — BOARD просто не ведётся, это не ошибка.
+board_repo4="$WORK/board-none"
+make_board_repo "$board_repo4"
+rm -f "$board_repo4/tools/kanban_sync.mjs"
+if ( cd "$board_repo4" && ./bin/task-new.sh "Без генератора" --no-worktree >/dev/null 2>&1 ) &&
+   ( cd "$board_repo4" && ./bin/task-move.sh 001 in-progress --owner sess-e --role worker --force >"$WORK/board7" 2>&1 ) &&
+   ( cd "$board_repo4" && ./bin/board-refresh.sh >"$WORK/board8" 2>&1 ) &&
+   grep -q "kanban_sync не найден" "$WORK/board8"; then
+  pass "без внешнего kanban_sync: move и board-refresh работают, отчёт не ведётся"
+else
+  fail "без инструмента: $(tail -3 "$WORK/board7" "$WORK/board8" 2>/dev/null)"
+fi
+
+# В рабочем дереве BOARD основного чекаута не трогаем: карточка ещё не слита.
+board_repo5="$WORK/board-worktree"
+make_board_repo "$board_repo5"
+( cd "$board_repo5" && ./bin/task-new.sh "В ветке" --owner sess-f >/dev/null 2>&1 )
+( cd "$board_repo5/worktrees/001" && ./bin/task-move.sh 001 in-progress --owner sess-f --role worker >/dev/null 2>&1 )
+if [[ ! -f "$board_repo5/BOARD.md" ]] && [[ ! -f "$board_repo5/worktrees/001/BOARD.md" ]]; then
+  pass "move в worktree не запускает kanban_sync: отчёт основного чекаута не тронут"
+else
+  fail "worktree пересобрал BOARD"
+fi
+
 echo
 if (( failures == 0 )); then
   echo "scripts: все проверки прошли (оболочка: $("$SYS_BASH" --version | head -1))"

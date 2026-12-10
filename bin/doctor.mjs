@@ -20,6 +20,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 
 import { parseCard, parseStatus, statusOptionsFromBoard } from "../dsh-kanban/lib/watcher-core.js";
+import { boardDiff, boardMetadata, findBoardSyncTool, readBoard, runBoardSync } from "../dsh-kanban/lib/board-md.js";
 
 const args = process.argv.slice(2);
 const asJson = args.includes("--json");
@@ -156,6 +157,60 @@ if (unknownStatuses.length > 0) {
   );
 } else {
   add("ok", "статусы", "все статусы карточек из закрытого словаря (9 значений)");
+}
+
+/* --- 2c. BOARD.md: внешний kanban_sync (ТЗ §5.3, #100) -------------------- */
+// Плагин BOARD не генерирует: источник — `tools/kanban_sync.py` проекта. Здесь
+// проверяем, что отчёт сходится с карточками (`--all --check`) и что его не
+// затёрли руками (снапшот `.kanban/.sync/board-snapshot.json`).
+{
+  const boardTool = findBoardSyncTool({ root: project, env: process.env });
+  const boardText = readBoard(project);
+  const firstLine = (text) => String(text ?? "").trim().split("\n").find((line) => line.trim() !== "") ?? "";
+  if (!boardTool) {
+    add("ok", "BOARD", "внешний kanban_sync не найден — этот проект BOARD.md не ведёт");
+  } else if (boardTool.missing) {
+    add(
+      "fail",
+      "BOARD",
+      `внешний kanban_sync не найден по пути ${boardTool.missing}`,
+      "поправьте путь: KANBAN_BOARD_SYNC=/путь/kanban_sync.py или tools/kanban_sync.py в корне доски",
+    );
+  } else if (boardText === null) {
+    add("warn", "BOARD", "BOARD.md отсутствует", "пересоберите отчёт: bin/board-refresh.sh");
+  } else {
+    const check = await runBoardSync({ root: project, tool: boardTool, mode: "check", timeoutMs: 10000 });
+    const diff = boardDiff(project);
+    const meta = boardMetadata(project);
+    if (check.timedOut) {
+      add("fail", "BOARD", "kanban_sync --check не ответил за 10 с", "проверьте инструмент вручную");
+    } else if (diff.available && diff.wiped) {
+      add(
+        "fail",
+        "BOARD",
+        `BOARD.md затёрт: снапшот ${diff.snapshotLines} строк → сейчас ${diff.present ? diff.lines : 0} (${diff.present ? diff.size : 0} Б)`,
+        "верните отчёт генератором: bin/board-refresh.sh",
+      );
+    } else if (!check.ok) {
+      add(
+        "fail",
+        "BOARD",
+        `kanban_sync --check: расхождения с карточками (код ${check.code}): ${firstLine(check.stderr || check.stdout)}`,
+        "пересоберите отчёт: bin/board-refresh.sh",
+      );
+    } else if (meta.titleLost) {
+      add("fail", "BOARD", "потерян заголовок BOARD («BOARD — .»)", "пересоберите отчёт: bin/board-refresh.sh");
+    } else if (meta.ownersMissing.length > 0) {
+      add(
+        "warn",
+        "BOARD",
+        `в BOARD нет владельцев карточек: ${meta.ownersMissing.slice(0, 3).join(", ")}`,
+        "пересоберите отчёт: bin/board-refresh.sh",
+      );
+    } else {
+      add("ok", "BOARD", `kanban_sync --check: расхождений нет (${boardTool.path})`);
+    }
+  }
 }
 
 /* --- 3. Git ---------------------------------------------------------------- */

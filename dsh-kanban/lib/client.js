@@ -710,10 +710,57 @@ window.__ModuleLoader__.load({
       };
     }
 
-    function boardFace(loadBoard, moveCard) {
+    /**
+     * Namespace host-службы BOARD (#100): endpoint — `kanbanBoardSync/refresh`.
+     * Плагин BOARD не генерирует — хост вызывает внешний `tools/kanban_sync.py`
+     * проекта и возвращает короткий отчёт (пересобран / расхождения / затирание).
+     */
+    const BOARD_SYNC_NAMESPACE = "kanbanBoardSync";
+
+    /**
+     * Кнопка «BOARD»: просит хост пересобрать отчёт внешним sync.
+     *
+     * Envelope RPC тот же, что у канала асайна: `{ok:true,value:{ok,message,…}}`.
+     * `offline` — канала нет вовсе (старый профиль), это не отказ по делу.
+     */
+    function createBoardSyncer(connection) {
+      return async function syncBoard(sessionId, mode, signal) {
+        if (!connection || !connection.rpc || typeof connection.rpc.call !== "function") {
+          return { ok: false, offline: true, message: "" };
+        }
+        let envelope;
+        try {
+          envelope = await connection.rpc.call(
+            "/api",
+            BOARD_SYNC_NAMESPACE + "/refresh",
+            { args: { request: { sessionId, mode: mode || "refresh" } } },
+            signal
+          );
+        } catch (error) {
+          return { ok: false, message: describeError(error) };
+        }
+        if (!envelope || envelope.ok !== true) {
+          return { ok: false, message: describeError(envelope && envelope.error ? envelope.error : null) };
+        }
+        const value = envelope.value;
+        if (!value || typeof value !== "object") return { ok: false, message: "" };
+        return {
+          ok: value.ok === true,
+          locked: value.locked === true,
+          tool: String(value.tool || ""),
+          message: String(value.message || ""),
+          mode: String(value.mode || "refresh"),
+          diff: value.diff || null,
+          metadata: value.metadata || null
+        };
+      };
+    }
+
+    function boardFace(loadBoard, moveCard, syncBoard) {
       return (sessionId) => ({
         loadBoard: (signal) => loadBoard(sessionId, signal),
-        moveCard: (action, cardId, signal) => moveCard(sessionId, action, cardId, signal)
+        moveCard: (action, cardId, signal) => moveCard(sessionId, action, cardId, signal),
+        syncBoard: (mode, signal) => syncBoard(sessionId, mode, signal)
       });
     }
 
@@ -1091,11 +1138,18 @@ window.__ModuleLoader__.load({
       const [dropTarget, setDropTarget] = React.useState("");
       const dragRef = React.useRef(null);
       const moveRef = React.useRef(props.moveCard);
+      // Кнопка BOARD: канал может быть недоступен (старый профиль) — это не отказ
+      // по делу, поэтому показываем «канал недоступен», а не «не удалось».
+      const syncRef = React.useRef(props.syncBoard);
+      const [boardBusy, setBoardBusy] = React.useState(false);
       // Контроллер текущего запроса: при уходе с доски отменяем перенос.
       const moveAbortRef = React.useRef(null);
       React.useEffect(() => {
         moveRef.current = props.moveCard;
       }, [props.moveCard]);
+      React.useEffect(() => {
+        syncRef.current = props.syncBoard;
+      }, [props.syncBoard]);
       const signature = React.useRef("");
       const tickRef = React.useRef(null);
       const loadRef = React.useRef(loadBoard);
@@ -1236,6 +1290,32 @@ window.__ModuleLoader__.load({
         items: state.cards.filter((card) => card.status === column.id)
       }));
       const selectedCard = state.cards.find((card) => card.key === selectedKey) || null;
+      /** Пересобрать BOARD внешним sync: результат показываем баннером. */
+      const runBoardSync = async () => {
+        if (boardBusy) return;
+        const sync = syncRef.current;
+        if (typeof sync !== "function") {
+          setNotice({ kind: "error", source: "board", text: t("board.unavailable") });
+          return;
+        }
+        setBoardBusy(true);
+        try {
+          const result = await sync("refresh");
+          if (!result || result.offline) {
+            setNotice({ kind: "error", source: "board", text: t("board.unavailable") });
+          } else {
+            setNotice({
+              kind: result.ok ? "ok" : "error",
+              source: "board",
+              text: (result.ok ? t("board.done") : t("board.failed")) + (result.message ? ": " + result.message : "")
+            });
+            if (result.ok && typeof tickRef.current === "function") tickRef.current();
+          }
+        } finally {
+          setBoardBusy(false);
+        }
+      };
+
       const workspaceLabel = cwd ? cwd.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || cwd : t("noWorkspace");
 
       const body = [];
@@ -1256,6 +1336,20 @@ window.__ModuleLoader__.load({
               }
             },
             "⟳"
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              style: styles.refresh,
+              title: t("board.syncTitle"),
+              "data-kanban-board-sync": "1",
+              disabled: boardBusy,
+              onClick: () => {
+                void runBoardSync();
+              }
+            },
+            boardBusy ? t("board.busy") : t("board.sync")
           )
         )
       );
@@ -1293,15 +1387,18 @@ window.__ModuleLoader__.load({
         );
       }
       // Баннер переноса: отказ хоста («все заняты», «карточка уже в работе»),
-      // недоступный канал или подтверждение асайна.
+      // недоступный канал или подтверждение асайна. Кнопка BOARD показывает в
+      // том же месте свой результат — он помечен отдельным атрибутом.
       if (notice) {
+        const boardNotice = notice.source === "board";
         body.push(
           h(
             "div",
             {
               key: "move-notice",
               style: notice.kind === "error" ? styles.banner : styles.noticeOk,
-              "data-kanban-move-notice": notice.kind,
+              "data-kanban-move-notice": boardNotice ? undefined : notice.kind,
+              "data-kanban-board-notice": boardNotice ? notice.kind : undefined,
               role: "status"
             },
             notice.text
@@ -1857,6 +1954,12 @@ window.__ModuleLoader__.load({
       "column.merged": "Влито",
       "column.blocked": "Заблокировано",
       "column.dropped": "Снято",
+      "board.sync": "BOARD",
+      "board.syncTitle": "Пересобрать BOARD.md внешним kanban_sync и сверить снапшотом",
+      "board.busy": "пересобираю…",
+      "board.done": "BOARD пересобран",
+      "board.failed": "BOARD: не удалось",
+      "board.unavailable": "канал BOARD недоступен: обновите страницу, а после обновления плагина перезапустите приложение",
       "move.assign": "→ В работу",
       "move.unassign": "← В backlog",
       "move.assignTitle": "Отдать карточку самому свободному исполнителю",
@@ -1918,6 +2021,12 @@ window.__ModuleLoader__.load({
       "column.merged": "Merged",
       "column.blocked": "Blocked",
       "column.dropped": "Dropped",
+      "board.sync": "BOARD",
+      "board.syncTitle": "Rebuild BOARD.md with the external kanban_sync and verify the snapshot",
+      "board.busy": "rebuilding…",
+      "board.done": "BOARD rebuilt",
+      "board.failed": "BOARD failed",
+      "board.unavailable": "BOARD channel unavailable: reload the page, and restart the app after a plugin update",
       "move.assign": "→ To work",
       "move.unassign": "← To backlog",
       "move.assignTitle": "Hand the card to the freest worker",
@@ -1970,6 +2079,8 @@ window.__ModuleLoader__.load({
       };
       // Канал перемещения карточки живёт на хосте (#047): клиент только читает файлы.
       const moveCard = createCardMover(ctx.connection);
+      // Кнопка BOARD (#100): тоже host-команда — внешний kanban_sync пишет файлы.
+      const syncBoard = createBoardSyncer(ctx.connection);
 
       // Вторая вкладка — «Дочерние доски» (#059): только чтение, поэтому у неё
       // нет ни канала перемещения, ни обработчиков drag&drop.
@@ -2006,7 +2117,7 @@ window.__ModuleLoader__.load({
         () =>
           ctx.slots.inject("sidebar.right.pane.tab", () =>
             ctx.slots.register(
-              { name: "sidebar.right.pane.tab", key: ID, locale: NS, inject: boardFace(loadBoard, moveCard) },
+              { name: "sidebar.right.pane.tab", key: ID, locale: NS, inject: boardFace(loadBoard, moveCard, syncBoard) },
               KanbanBody
             )
           ),
@@ -2040,6 +2151,8 @@ window.__ModuleLoader__.load({
       compareCards,
       splitCardBody,
       createCardMover,
+      createBoardSyncer,
+      BOARD_SYNC_NAMESPACE,
       CARD_ACTIONS,
       CARD_DROPS,
       CardDetails,

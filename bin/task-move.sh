@@ -6,8 +6,14 @@
 #   bin/task-move.sh <id> <status> [--owner ID] [--role РОЛЬ] [--note ТЕКСТ]
 #                                  [--tokens auto|N] [--branch ВЕТКА]
 #                                  [--worktree ПУТЬ] [--no-commit] [--force]
+#                                  [--no-board]
 #
 # Статусы: backlog | todo | in-progress | in-review | testing | ready | merged | blocked | dropped
+#
+# BOARD.md плагин не генерирует (решение владельца 03.12): после перехода он
+# просит внешний `tools/kanban_sync.py` проекта пересобрать отчёт (`--no-board`
+# отключает). В рабочем дереве BOARD основного чекаута не трогается: карточка ещё
+# не слита. Отчёт живёт в основном чекауте и обновляется там же.
 #
 # Словарь закрыт (ТЗ §5.2): неизвестный статус — ошибка `unknown_status` с подсказкой.
 # Легаси-синоним `review` принимается как in-review с предупреждением, пока в
@@ -135,7 +141,7 @@ if ! status="$(resolve_status "$status" "аргумент команды")"; the
   exit 2
 fi
 
-OWNER=""; ROLE=""; NOTE=""; TOKENS=""; BRANCH=""; WORKTREE=""; DO_COMMIT=1; FORCE=0
+OWNER=""; ROLE=""; NOTE=""; TOKENS=""; BRANCH=""; WORKTREE=""; DO_COMMIT=1; FORCE=0; DO_BOARD=1
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --owner) OWNER="${2:?}"; shift 2 ;;
@@ -151,6 +157,7 @@ while [[ $# -gt 0 ]]; do
     --worktree) WORKTREE="${2:?}"; shift 2 ;;
     --worktree=*) WORKTREE="${1#*=}"; shift ;;
     --no-commit) DO_COMMIT=0; shift ;;
+    --no-board) DO_BOARD=0; shift ;;
     --force) FORCE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "неизвестная опция: $1" >&2; exit 2 ;;
@@ -487,6 +494,39 @@ if [[ -n "$NOTE" ]]; then
   printf '%s\n' "$NOTE" | sed 's/^/  /' >> "$card"
 fi
 
+# BOARD.md после move (#100, ТЗ §5.3): плагин отчёт не генерирует — зовёт
+# внешний `kanban_sync` проекта, если он есть, и сообщает, если пересборка не
+# удалась. Основной чекаут — потому что BOARD.md (и внешний инструмент) живут в
+# нём; в рабочем дереве карточка ещё не слита, и отчёт её видеть не должен.
+refresh_board() {
+  (( DO_BOARD == 1 )) || return 0
+  [[ -d "$ROOT/.git" ]] || return 0
+  if [[ -z "${KANBAN_BOARD_SYNC:-}" ]] &&
+     [[ ! -f "$ROOT/tools/kanban_sync.py" ]] &&
+     [[ ! -f "$ROOT/.kanban/tools/kanban_sync.py" ]] &&
+     [[ ! -f "$ROOT/tools/kanban_sync.mjs" ]] &&
+     [[ ! -f "$ROOT/tools/kanban_sync.sh" ]]; then
+    return 0
+  fi
+  local node output code=0
+  if [[ -x "$ROOT/bin/node.sh" ]] || [[ -f "$ROOT/bin/node.sh" ]]; then
+    node="$("$ROOT/bin/node.sh" --which 2>/dev/null || true)"
+  fi
+  [[ -n "${node:-}" ]] || node="$(command -v node 2>/dev/null || true)"
+  if [[ -z "$node" ]]; then
+    echo "предупреждение: BOARD не пересобран — node не найден" >&2
+    return 0
+  fi
+  # Старый проект без обновлённого bin/: просто некому пересобирать BOARD.
+  [[ -f "$ROOT/bin/board-refresh.mjs" ]] || return 0
+  # Замок доски уже держит этот вызов task-move, поэтому --no-lock.
+  output="$("$node" "$ROOT/bin/board-refresh.mjs" --root "$ROOT" --no-lock --quiet 2>&1)" || code=$?
+  if (( code != 0 )); then
+    echo "предупреждение: BOARD.md не пересобран (код $code): ${output:-нет вывода}" >&2
+  fi
+  return 0
+}
+
 # Смена статуса должна уехать в ветку вместе с задачей: иначе слияние принесёт
 # в основной чекаут карточку со старым статусом. Коммитим ТОЛЬКО карточку.
 if (( DO_COMMIT == 1 )) && git -C "$ROOT" rev-parse --show-toplevel >/dev/null 2>&1; then
@@ -494,6 +534,7 @@ if (( DO_COMMIT == 1 )) && git -C "$ROOT" rev-parse --show-toplevel >/dev/null 2
   if git -C "$ROOT" add -- "$relative" >/dev/null 2>&1 &&
      git -C "$ROOT" commit -q -m "kanban($id): $status" -- "$relative" >/dev/null 2>&1; then
     echo "задача $id → $status ($card), карточка закоммичена"
+    refresh_board
     exit 0
   fi
   echo "предупреждение: карточка изменена, но не закоммичена (нет git identity или нечего коммитить)" >&2
@@ -501,3 +542,4 @@ if (( DO_COMMIT == 1 )) && git -C "$ROOT" rev-parse --show-toplevel >/dev/null 2
 fi
 
 echo "задача $id → $status ($card)"
+refresh_board
