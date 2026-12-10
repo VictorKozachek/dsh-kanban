@@ -251,15 +251,15 @@ ASK_ROLES = {"manager", "dispatcher", "analyst"}
 
 
 def fix_role_text(role: str, text: str) -> str:
-    if text.count(LIST_AGENTS) != 1:
-        sys.exit(f"пост-обработка {role}: list-agents найден не один раз")
-    if text.count(ASK_USER) != 1:
-        sys.exit(f"пост-обработка {role}: ask-user найден не один раз")
-    if text.count(MARKET) != 1:
-        sys.exit(f"пост-обработка {role}: plugin-market найден не один раз")
+    # Разные сборки DSH могут содержать list-agents в нескольких группах или
+    # не содержать вовсе — удаляем все вхождения, не падая на форме шаблона.
     text = text.replace(LIST_AGENTS, "")
-    text = text.replace(ASK_USER, ASK_USER_FIXED if role in ASK_ROLES else "")
-    text = text.replace(MARKET, MARKET_FIXED + MEMORY_GROUP)
+    if ASK_USER in text:
+        text = text.replace(ASK_USER, ASK_USER_FIXED if role in ASK_ROLES else "")
+    if MARKET in text:
+        text = text.replace(MARKET, MARKET_FIXED + MEMORY_GROUP)
+    else:
+        sys.exit(f"пост-обработка {role}: plugin-market не найден — форма шаблона изменилась")
     # В шаблоне после market может идти его `disabled: true`; после вставки
     # memory-group эта строка оказалась бы у memory — убираем.
     text = text.replace(MEMORY_GROUP + "            disabled: true\n", MEMORY_GROUP)

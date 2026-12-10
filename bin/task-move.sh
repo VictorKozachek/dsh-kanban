@@ -220,6 +220,18 @@ if (( FORCE == 0 )) && [[ -n "$OWNER" ]]; then
   fi
 fi
 
+# ── Board-wide lock (ТЗ §5.1): один writer на .kanban/BOARD ──────────────────
+# Внешние writer'ы (task-move, kanban_sync) обязаны уважать `.kanban/.lock`.
+# TTL 120 с; lock снимается trap'ом при любом выходе.
+BOARD_LOCK_NODE="${NODE_BIN:-node}"
+BOARD_LOCK_TTL="${KANBAN_BOARD_LOCK_TTL:-120}"
+if [[ -f "$ROOT/bin/board-lock.mjs" ]]; then
+  if ! BOARD_LOCK_TOKEN="$("$BOARD_LOCK_NODE" "$ROOT/bin/board-lock.mjs" acquire --root "$ROOT" --session "${caller:-${DSH_SESSION_ID:-}}" --ttl "$BOARD_LOCK_TTL")"; then
+    exit 3
+  fi
+  trap '"$BOARD_LOCK_NODE" "$ROOT/bin/board-lock.mjs" release --root "$ROOT" --token "$BOARD_LOCK_TOKEN" >/dev/null 2>&1 || true' EXIT
+fi
+
 # ── Замок карточки/worktree (issue #4) ───────────────────────────────────────
 # Два писателя в одном worktree затирают файлы друг друга. Замок берётся при
 # переходе в in-progress и снимается при любом уходе из него. Хозяин замка
