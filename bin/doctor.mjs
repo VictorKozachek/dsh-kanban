@@ -31,6 +31,10 @@ import {
 import { validateArchive } from "../dsh-kanban/lib/archive.js";
 import { findDuplicateCards, isArtifactName } from "../dsh-kanban/lib/board-ignore.js";
 import { checkRoleMap } from "../dsh-kanban/lib/watcher-roles.js";
+import { readBoardCards } from "../dsh-kanban/lib/board-cards.js";
+import { trackerIssues } from "../dsh-kanban/lib/tracker.js";
+import { metricsIssues, readMetrics } from "../dsh-kanban/lib/metrics.js";
+import { lastEvent, listEventFiles } from "../dsh-kanban/lib/events.js";
 
 const args = process.argv.slice(2);
 const asJson = args.includes("--json");
@@ -288,6 +292,56 @@ if (unknownStatuses.length > 0) {
   }
 }
 
+/* --- 2f. Tracker / YouTrack (ТЗ §5.7, #101) -------------------------------- */
+// Токена у плагина нет: проверяем только то, что видно в карточках, —
+// merged-карточки на доске, которая трекером пользуется, должны иметь tracker
+// (не пусто и не «TBD»), иначе внешнему инструменту нечего ставить в Done.
+{
+  const cards = readBoardCards(project);
+  if (cards === null) {
+    add("ok", "tracker", "доски нет — tracker не проверяется");
+  } else {
+    const tracker = trackerIssues(cards);
+    if (!tracker.usesTracker) add("ok", "tracker", "tracker не используется (ни у одной карточки нет поля tracker)");
+    else if (tracker.issues.length > 0) {
+      add(
+        "warn",
+        "tracker",
+        tracker.issues.map((item) => item.message).join("; "),
+        "внешний трекер: tools/validate_cards.py / set-tracker.py; плагин YouTrack-токен не хранит",
+      );
+    } else {
+      add("ok", "tracker", `merged с tracker: ${tracker.merged}`);
+    }
+  }
+}
+
+/* --- 2g. Метрики и журнал событий (ТЗ §5.7, #101) ------------------------- */
+{
+  const metrics = readMetrics(project);
+  if (!metrics) {
+    add("ok", "метрики", "метрик ещё нет — bin/board-metrics.sh посчитает");
+  } else {
+    const issues = metricsIssues(metrics);
+    if (issues.length > 0) {
+      add("warn", "метрики", issues.join("; "), "разберите WIP/очередь/tracker; пересчитать: bin/board-metrics.sh");
+    } else {
+      add(
+        "ok",
+        "метрики",
+        `WIP ${metrics.wip?.count ?? 0}/${metrics.wip?.limit ?? "?"}, очередь ${metrics.undelivered?.count ?? 0}, карточек ${metrics.cards?.total ?? 0}`,
+      );
+    }
+  }
+  const files = listEventFiles(project);
+  if (files.length === 0) {
+    add("ok", "события", "журнала событий ещё нет (.kanban/.events/)");
+  } else {
+    const last = lastEvent(project);
+    add("ok", "события", `журнал: файлов ${files.length}, последнее ${last?.type ?? "—"}${last?.at ? ` (${last.at})` : ""}`);
+  }
+}
+
 /* --- 3. Git ---------------------------------------------------------------- */
 const insideGit = run("git", ["-C", project, "rev-parse", "--is-inside-work-tree"], project) === "true";
 if (!insideGit) {
@@ -303,6 +357,28 @@ if (!insideGit) {
     add("warn", "git", "в репозитории ещё нет коммитов", "сделайте первый коммит — worktree создаётся от HEAD");
   } else {
     add("ok", "git", `репозиторий, HEAD ${head.slice(0, 7)}`);
+  }
+  // Служебные файлы #101 (журнал событий, метрики, идемпотентность API) не
+  // должны оставлять грязное дерево: проверяем, что они закрыты .gitignore.
+  const ignored = (file) => {
+    try {
+      execFileSync("git", ["-C", project, "check-ignore", "-q", "--", file], { stdio: "ignore" });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const serviceFiles = [".kanban/.events/", ".kanban/.metrics.json", ".kanban/.api-requests.json"];
+  const notIgnored = serviceFiles.filter((file) => !ignored(file));
+  if (notIgnored.length === 0) {
+    add("ok", "gitignore", "служебные события/метрики/API закрыты .gitignore");
+  } else {
+    add(
+      "warn",
+      "gitignore",
+      `не игнорируются: ${notIgnored.join(", ")}`,
+      "добавьте в .gitignore: **/.kanban/.events/, **/.kanban/.metrics.json, **/.kanban/.api-requests.json — иначе служебные файлы оставят грязное дерево",
+    );
   }
 }
 

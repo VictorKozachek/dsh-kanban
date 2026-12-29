@@ -69,6 +69,15 @@ against one board without chatting with each other.
   `delivery-queued`, `queue-tick`, `queue-stale`), in the board warnings line and
   in `bin/doctor.sh`. The startup pass announces whatever is already waiting for
   a role or an assignment.
+- **Events, metrics, API (card #101):** `.kanban/.events/<date>.jsonl` records who/what/when
+  (`card.created/status_changed/assigned/merged`, `deliver.*`, `lock.*`, `api.request`);
+  `.kanban/.metrics.json` (written by the watcher and `bin/board-metrics.sh`) holds status
+  counters, WIP vs limit, age in status, the undelivered queue, tracker gaps and the last event.
+  Optional loopback HTTP API (`api: { enabled, port }`, off by default): read-only `/health`,
+  `/metrics`, `/cards`, `/events`, `/validate`; `/move` and `/commit` are idempotent by
+  `requestId` (persisted in `.kanban/.api-requests.json`). YouTrack needs no token: `card.merged`
+  carries `tracker`/`trackerMissing`, and merged cards without a tracker are warned about on
+  boards that use `tracker`.
 - **Roles are discovered automatically** from the `agent-preset/selected`
   event and stored per board in `.kanban/.watcher-roles.json` (survives
   restarts); `roles` in the plugin row is a manual override. A role does not

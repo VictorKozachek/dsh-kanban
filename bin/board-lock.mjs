@@ -16,6 +16,15 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
+// Журнал событий (#101) — необязательная зависимость: старый набор без
+// `lib/events.js` должен уметь брать lock, просто без события.
+let appendEvent = null;
+try {
+  ({ appendEvent } = await import("../dsh-kanban/lib/events.js"));
+} catch {
+  appendEvent = null;
+}
+
 const args = process.argv.slice(2);
 const command = args[0];
 const flag = (name, fallback = undefined) => {
@@ -27,6 +36,16 @@ const file = path.join(root, ".kanban", ".lock");
 const ttl = Math.max(1, Number(flag("--ttl", process.env.KANBAN_BOARD_LOCK_TTL ?? 120)) || 120);
 const sessionId = String(flag("--session", process.env.DSH_SESSION_ID ?? `pid-${process.ppid}`));
 const host = os.hostname();
+
+/** Событие журнала доски (#101): ошибка журнала не должна ломать lock. */
+function event(type, extra = {}) {
+  if (!appendEvent) return;
+  try {
+    appendEvent(root, { type, actor: sessionId, host, ...extra });
+  } catch {
+    /* журнал — подсказка, а не условие блокировки */
+  }
+}
 
 function readLock() {
   try {
@@ -71,9 +90,16 @@ function acquire() {
       if (error?.code !== "EEXIST") throw error;
       const current = readLock();
       if (isFresh(current)) {
+        event("lock.busy", { holder: current?.sessionId ?? String(current?.pid ?? ""), holderHost: current?.host ?? "" });
         console.error(`board_locked: доска занята writer'ом ${holderText(current)}`);
         process.exit(3);
       }
+      event("lock.taken_over", {
+        previousSession: current?.sessionId ?? "",
+        previousPid: current?.pid ?? null,
+        previousHost: current?.host ?? "",
+        reason: "stale_or_dead",
+      });
       try { fs.unlinkSync(file); } catch {}
       continue;
     }
@@ -82,6 +108,7 @@ function acquire() {
     } finally {
       fs.closeSync(fd);
     }
+    event("lock.acquired", { pid: value.pid, ttlSec: ttl });
     process.stdout.write(token);
     return;
   }
@@ -98,10 +125,12 @@ function release() {
   const current = readLock();
   if (!current) return;
   if (current.token !== token) {
+    event("lock.busy", { holder: current?.sessionId ?? String(current?.pid ?? ""), holderHost: current?.host ?? "", reason: "release_token_mismatch" });
     console.error(`board_locked: lock держит ${holderText(current)}, а не этот writer`);
     process.exit(3);
   }
   fs.unlinkSync(file);
+  event("lock.released");
 }
 
 function status() {

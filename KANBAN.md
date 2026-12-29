@@ -63,6 +63,14 @@
 | `dsh-kanban/lib/delivery-retry.js` | Политика доставки: класс ошибки (`agent-busy` / `permanent` / `failed`), backoff, настройки, человекочитаемые причины |
 | `dsh-kanban/test/delivery-retry.test.mjs` | Юнит-тесты политики доставки: классы ошибок, backoff, настройки |
 | `dsh-kanban/test/delivery-queue.test.mjs` | Интеграция доставки: busy → ретраи → очередь → тик; видимый статус; permanent и устаревшие снимаются |
+| `dsh-kanban/lib/events.js` | Журнал событий доски `.kanban/.events/<UTC-дата>.jsonl`: append-only JSONL «кто/что/когда», чтение с фильтрами, события из worktree — в журнал основного чекаута |
+| `dsh-kanban/lib/tracker.js` | YouTrack-расхождения без токена: `merged` без `tracker`/с заглушкой на доске, которая трекером пользуется |
+| `dsh-kanban/lib/board-cards.js` | Слитый снимок карточек доски (main + worktrees) для метрик, API и валидации |
+| `dsh-kanban/lib/metrics.js` | Метрики `.kanban/.metrics.json`: статусы, WIP и лимит, возраст в статусе, очередь нарядов, tracker, последнее событие |
+| `dsh-kanban/lib/api-server.js` | Loopback HTTP API: read-only `/health` `/metrics` `/cards` `/events` `/validate`, идемпотентные `/move` `/commit` по `requestId` |
+| `dsh-kanban/test/events.test.mjs` | Журнал событий: запись/чтение/фильтры, worktree → main, CLI, скрипты пишут `card.created/assigned/status_changed/merged` |
+| `dsh-kanban/test/metrics.test.mjs` | Метрики и tracker: счётчики/WIP/возраст/очередь, только чтение, запись, `--check`, CLI |
+| `dsh-kanban/test/api.test.mjs` | API: read-only без записи, `/metrics`, `/move`/`/commit` идемпотентны (и после перезапуска), коды, loopback, включение в плагине |
 | `dsh-kanban/test/assignment.test.mjs` | Тест нарядов асайна и недобора `todo` на временной доске |
 | `dsh-kanban/test/card-actions.test.mjs` | Тест командного канала: проверка запроса, асайн/возврат, отказы, форма Remote-службы для Gateway |
 | `dsh-kanban/test/shutdown.test.mjs` | Регрессия dispose: после выгрузки нет живых `fs.watch`/таймеров, in-flight наряд и дочерний `task-assign.sh` отменяются, повторный dispose безопасен, бюджет 200 мс на десятках досок |
@@ -112,6 +120,8 @@
 | `dsh-kanban/test/session-preset.test.mjs` | Тест офлайн-смены пресета: декодирование v4-лога и чужих кадров, досыпание события, dry-run/бэкап/restore, отказы (flock, неизвестный пресет, битый лог, открытый ход), карта ролей, CLI-коды |
 | `dsh-kanban/test/worktree-watch.test.mjs` | Тест обзора worktrees: снимок из досок деревьев, слияние по updated, путь дерева в наряде |
 | `dsh-kanban/docs/check-mockup.py` | Поведенческие проверки painter'а (высота карточки, предел чипа) |
+| `bin/kanban-event.sh` / `bin/kanban-event.mjs` | Дописать событие в журнал доски: CLI для скриптов набора (`task-new`, `task-move`, `task-archive`, `board-lock`) |
+| `bin/board-metrics.sh` / `bin/board-metrics.mjs` | Метрики доски: посчитать и записать `.kanban/.metrics.json` (`--json`, `--no-write`, `--check`) |
 | `bin/task-usage.sh` | Расход токенов сессии из кэша проекций DSH (для поля `tokens_<роль>`) |
 | `bin/board-sync.sh` | Манифест открытых карточек — нужен только для worktree **вне** проекта (`--print` — показать) |
 | `bin/board-children.sh` | Манифест дочерних досок дерева проектов (`.kanban/children.json`): обход `--root` на глубину `--depth`, относительные пути от `--base`, внешние доски `--board`, `--print` |
@@ -563,9 +573,13 @@ release/NJ-001 → [NJ-001] …, task/007 → [007] …
   state, а след из pending удаляется; поэтому на старте доставленный асайн и
   недобор не повторяются, а недоставленные — повторяются.
 - **Служебные файлы** — `.watcher-state.json`, `.watcher-roles.json`,
-  `.watcher-pending.json`, `.workers.json`, `.kanban/worktrees.json` и каталоги
-  `worktrees/` закрыты `.gitignore`: состояние доски живёт на машине, а не в
-  репозитории. Карточки, спеки и `board.json` — наоборот, остаются в git.
+  `.watcher-pending.json`, `.workers.json`, `.kanban/worktrees.json`, а также
+  журнал `.kanban/.events/`, метрики `.kanban/.metrics.json` и идемпотентность
+  HTTP API `.kanban/.api-requests.json` закрыты `.gitignore`: состояние доски
+  живёт на машине, а не в репозитории. Карточки, спеки и `board.json` —
+  наоборот, остаются в git. Для новых проектов эти строки пишет
+  `bin/kanban-init.sh`; если их нет, `bin/doctor.sh` предупреждает (проверка
+  `gitignore`).
 
 ### Доставка нарядов: agent-busy, ретраи, файловая очередь
 
@@ -601,6 +615,72 @@ release/NJ-001 → [NJ-001] …, task/007 → [007] …
   (попыток 4, agent busy…)»** в «Предупреждениях» (из `kanbanBoard/read`).
   `bin/doctor.sh` в проверке `pending` показывает очередь с видом, классом,
   числом попыток, причиной и временем следующего повтора.
+
+### События, метрики и внешний API (`#101`)
+
+- **Журнал событий** — `.kanban/.events/<UTC-дата>.jsonl`, по строке JSON на
+  событие: `at`, `type`, `board`, `card`, `actor`, `owner`, `role`, `from`, `to`,
+  `tracker`, `session`, `kind`, `attempts`, `nextAttemptAt`, `error` и т.п.
+  (пустые поля не пишутся). События пишут скрипты и сторож:
+  - `card.created` — `bin/task-new.sh`;
+  - `card.status_changed` (move), `card.assigned` (сменился `owner`),
+    `card.merged` (с `tracker` и `trackerMissing`) — `bin/task-move.sh`
+    (а значит и `task-commit.sh`); `card.archived` — `bin/task-archive.mjs`;
+  - `deliver.delivered`, `deliver.busy`, `deliver.failed`, `deliver.queued`,
+    `deliver.permanent_failed`, `deliver.stale` — сторож (см. «Доставка нарядов»);
+  - `lock.acquired`, `lock.released`, `lock.taken_over`, `lock.busy` —
+    `bin/board-lock.mjs`;
+  - `api.request` — HTTP API (что и когда попросили, итоговый код).
+  События из рабочего дерева (`worktrees/<id>`) пишутся в журнал основного
+  чекаута — переживают удаление дерева. Журнал дописывается (`O_APPEND`), читается
+  без записи; битая строка не роняет чтение. CLI для скриптов:
+  `bin/kanban-event.sh --root DIR --type ... --card ... [--field k=v]`.
+- **Метрики** — `.kanban/.metrics.json`, считаются из слитого снимка карточек
+  (main + worktrees), очереди нарядов и журнала: счётчики по статусам
+  (неизвестный статус виден отдельно), WIP (`in-progress` + `in-review` +
+  `testing`; лимит `maxWip` из `.kanban/board.json`, по умолчанию 3, флаг
+  `overLimit`), возраст карточек в статусе (от `since`, иначе `updated`),
+  недоставленные наряды (сколько, каких классов, сколько ждут), `tracker`
+  (`merged` без `tracker`/с заглушкой) и последнее событие журнала. Считает
+  `bin/board-metrics.sh` (`--json`, `--no-write` — только чтение, `--check` —
+  код 1 при WIP>лимита, непустой очереди, tracker-расхождениях или неизвестных
+  статусах, иначе 0; нет доски — 3) и сам сторож (после стартового обхода и
+  после изменений, с debounce 500 мс). Подсчёт — только чтение; файл пишется
+  атомарно.
+- **HTTP API (опционально, только loopback).** Включается строкой плагина
+  `api: { enabled: true, port: 8787 }`; по умолчанию выключен. Слушает
+  `127.0.0.1`, внешней auth нет (внешний запрос с не-loopback адреса получает
+  403). Read-only: `GET /health`, `GET /metrics?board=` (считает на месте,
+  **ничего не пишет**: ни `.metrics.json`, ни событий), `GET /cards?board=`,
+  `GET /events?board=&limit=&type=&card=&since=`, `GET|POST /validate` (статусы,
+  дубли, tracker). Запись: `POST /move` (обёртка `bin/task-move.sh`; поля `id`,
+  `status`, `owner`, `role`, `note`, `tokens`, `branch`, `worktree`, `force`,
+  `noCommit`, `noBoard`), `POST /commit` (обёртка `bin/task-commit.sh`; `message`,
+  `branch`, `noMerge`, `reason`, `dryRun`). У `/move` и `/commit` обязателен
+  `requestId` (в теле или заголовок `Idempotency-Key`): повтор с тем же id
+  **не запускает скрипт второй раз** и возвращает сохранённый ответ (заголовок
+  `Idempotency-Replayed: 1`), идемпотентность переживает перезапуск
+  (`.kanban/.api-requests.json`, 24 ч / 200 запросов). Коды: 0 скрипта → 200,
+  2 → 400, 3 → 409, 1 → 422, нет скрипта → 500; нет доски/пути → 404; не тот
+  метод → 405; большое тело → 413. `board` — путь доски из наблюдаемых; без
+  него берётся первая.
+- **YouTrack-хуки без токена.** Плагин в YouTrack не ходит и токен не хранит:
+  трекерные операции — внешние инструменты (`tools/validate_cards.py`,
+  `set-tracker.py`). Наша часть:
+  - событие `card.merged` несёт `tracker` и `trackerMissing` — внешний хук по
+    журналу/`GET /events` ставит State=Done;
+  - расхождение видно, если доска пользуется трекером (есть поле `tracker` хотя
+    бы у одной карточки), а `merged`-карточка без `tracker` или с заглушкой
+    (`TBD`, `—`, `todo`): строка в «Предупреждениях» на доске, `warn` в
+    `bin/doctor.sh` (проверка `tracker`), `tracker.missing/placeholder` и
+    `issues` в `.kanban/.metrics.json` и в `--check`/`GET /metrics`. Доски без
+    поля `tracker` предупреждений не получают.
+- **`.gitignore`.** `.kanban/.events/`, `.kanban/.metrics.json`,
+  `.kanban/.api-requests.json` — служебные. `bin/kanban-init.sh` пишет их в
+  `.gitignore` новых проектов; в старом проекте добавьте строки сами — пока их
+  нет, `bin/doctor.sh` предупреждает (проверка `gitignore`), а служебные файлы
+  оставляют грязное дерево. `bin/task-move.sh` коммитит только карточку (и
+  BOARD), поэтому в коммиты они не попадают.
 
 ### Состояние сторожа и карта ролей
 
@@ -1288,7 +1368,9 @@ bin/kanban-sync.sh --status
   ретраи доставки (#099): `prompt-busy` (agent-busy — не сбой), `deliver-failed`
   (`kind`, `busy`, `attempt`), `deliver-retry` (пауза до повтора),
   `delivery-queued` (наряд в файловой очереди), `queue-tick` (тик очереди),
-  `queue-stale` (устаревший наряд снят);
+  `queue-stale` (устаревший наряд снят); события/метрики/API (#101):
+  `metrics` (метрики записаны), `metrics-failed`, `event-failed` (журнал не
+  записался), `api-start` (`port`, `host`), `api-failed`;
 - `heartbeatAt` — процесс плагина жив (обновляется каждые 20 с);
 - `host` — снимок того, что DSH считает активным при закрытии (issue #081):
   `agents[]` (live-сессии со статусом `running` или непустой inbox-очередью) и

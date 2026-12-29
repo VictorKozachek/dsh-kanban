@@ -32,6 +32,15 @@ import {
 } from "../dsh-kanban/lib/archive.js";
 import { syncBoard } from "../dsh-kanban/lib/board-md.js";
 
+// Журнал событий (#101) — необязательная зависимость: старый набор без
+// `lib/events.js` должен уметь архивировать карточку, просто без события.
+let appendEvent = null;
+try {
+  ({ appendEvent } = await import("../dsh-kanban/lib/events.js"));
+} catch {
+  appendEvent = null;
+}
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const project = path.resolve(here, "..");
 
@@ -76,7 +85,24 @@ for (let index = 0; index < args.length; index += 1) {
     console.log("  bin/task-archive.sh 042 --reason \"...\" --root DIR    # доска другого проекта");
     console.log("");
     console.log("Карточка должна быть в статусе dropped: сначала bin/task-move.sh 042 dropped --note \"...\".");
-    process.exit(0);
+    // Журнал событий доски (#101): карточка ушла в архив. Ошибка журнала не ломает
+// архив — он уже записан и закоммичен.
+if (appendEvent) {
+  try {
+    appendEvent(root, {
+      type: "card.archived",
+      card: id,
+      actor: process.env.DSH_SESSION_ID ?? "",
+      reason: String(reason).trim(),
+      replacedBy: String(replacedBy).trim(),
+      renamedFrom: String(renamedFrom).trim(),
+    });
+  } catch {
+    /* журнал — подсказка */
+  }
+}
+
+process.exit(0);
   } else if (arg.startsWith("-")) {
     console.error(`неизвестная опция: ${arg}`);
     process.exit(2);

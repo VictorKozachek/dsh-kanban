@@ -277,6 +277,15 @@ bin/node.sh bin/host-shutdown-check.mjs  # реальный graceful shutdown Ho
   `deliveryBackoffMs`, `deliveryBackoffMaxMs`, `deliveryRetryTickMs`); permanent-ошибки снимают
   наряд. Очередь видна в диагностике, на доске («Предупреждения») и в `bin/doctor.sh` (вид,
   попытки, причина, время следующей).
+- **События, метрики и read-only API:** скрипты и сторож пишут события «кто/что/когда» в
+  `.kanban/.events/<дата>.jsonl` (`card.created/status_changed/assigned/merged`, `deliver.*`,
+  `lock.*`); `.kanban/.metrics.json` — счётчики статусов, WIP и лимит, возраст в статусе, очередь
+  нарядов, трекерные расхождения и последнее событие (`bin/board-metrics.sh --json/--no-write/--check`).
+  Loopback HTTP API (по умолчанию выключен, `api: { enabled: true, port }`): read-only `/health`,
+  `/metrics`, `/cards`, `/events`, `/validate` и идемпотентные (по `requestId`) `/move` и `/commit`.
+  YouTrack: токена у плагина нет — `card.merged` несёт `tracker`/`trackerMissing`, а merged-карточки
+  без трекера (на доске, которая трекером пользуется) видны в предупреждениях доски,
+  `bin/doctor.sh` и метриках.
 - **Артефактные клоны — не доски и не карточки**: `.build`, `target`, `.review-*`, `.dsh`,
   `.cache`, `node_modules`, `.git` (а для поиска досок ещё `worktrees`) пропускаются сторожем,
   читателями доски и `bin/board-children.sh`; список расширяется `ignore` в строке плагина

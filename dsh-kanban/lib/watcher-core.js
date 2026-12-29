@@ -97,7 +97,7 @@ export function isSessionId(value) {
  * заново, а не осталась в нём с прошлого раза. `spec` — ссылка на спецификацию
  * (`.kanban/specs/<NNN>.md`): по ней видно, из какой нарезки задача.
  */
-const FIELDS = ["id", "title", "status", "owner", "role", "spec", "updated", "note", "branch", "worktree", "tokens", "since"];
+const FIELDS = ["id", "title", "status", "owner", "role", "spec", "updated", "note", "branch", "worktree", "tokens", "since", "tracker"];
 
 /**
  * Канонический (закрытый) словарь статусов карточки — ТЗ §5.2, бриф 001 п.2.

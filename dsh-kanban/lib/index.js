@@ -80,6 +80,11 @@ import {
 } from "./delivery-retry.js";
 import { atomicWriteJson, mergeWatcherState, readWatcherState, stateTtlMs, updateJsonObject } from "./watcher-state.js";
 import { resumeInterruptedSessions, resumeSettings } from "./resume.js";
+import { appendEvent } from "./events.js";
+import { readBoardCards } from "./board-cards.js";
+import { trackerWarnings } from "./tracker.js";
+import { writeMetrics as writeBoardMetrics } from "./metrics.js";
+import { createApiServer } from "./api-server.js";
 import { runStaleWatchdog, staleSettings } from "./stale.js";
 import { syncOnce, syncSettings } from "./sync.js";
 import { runAutostart } from "./autostart.js";
@@ -609,6 +614,35 @@ export function apply(ctx, config = {}) {
     // вложенными, иначе наряды дочерних досок теряются (issue #2).
     const boardRootOf = (cwd) => pickBoardRoot(boardRoots(), cwd);
 
+    /** Событие журнала доски (#101): ошибка журнала не должна ломать доставку. */
+    const boardEvent = (root, event) => {
+      try {
+        appendEvent(root, event);
+      } catch (error) {
+        diagEvent({ board: String(root), step: "event-failed", type: event?.type ?? "", error: String(error?.message ?? error) });
+      }
+    };
+
+    /** Метрики доски (#101): `.kanban/.metrics.json`, отложенно (debounce 500 мс). */
+    const refreshMetrics = (root) => {
+      if (disposed || root === undefined || root === null || root === "") return;
+      const key = String(root);
+      if (metricsTimers.has(key)) return;
+      const timer = setTimeout(() => {
+        metricsTimers.delete(key);
+        timers.delete(timer);
+        if (disposed) return;
+        try {
+          const metrics = writeBoardMetrics(key);
+          diagEvent({ board: key, step: "metrics", total: metrics.cards?.total ?? 0, wip: metrics.wip?.count ?? 0, undelivered: metrics.undelivered?.count ?? 0 });
+        } catch (error) {
+          diagEvent({ board: key, step: "metrics-failed", error: String(error?.message ?? error) });
+        }
+      }, 500);
+      metricsTimers.set(key, timer);
+      timers.add(timer);
+    };
+
     /**
      * Состояние жизни плагина. `disposed` — единый флаг: выставляется в начале
      * dispose, после него никакие обработчики (события файловой системы, тики,
@@ -628,6 +662,8 @@ export function apply(ctx, config = {}) {
     const retryWaits = new Set();
     /** Функции тика файловой очереди по доскам (заполняются при обходе досок). */
     const retryBoards = [];
+    /** Отложенная запись метрик по доскам (debounce): не пишем на каждый тик. */
+    const metricsTimers = new Map();
     /** Таймер самопроверки канала. */
     let channelProbe = null;
     /** Регистрация службы канала: снимаем её сами, не надеясь на порядок unload. */
@@ -637,6 +673,8 @@ export function apply(ctx, config = {}) {
 let childrenRegistration = null;
     /** Регистрация службы BOARD (#100): кнопка пересборки отчёта. */
     let boardSyncRegistration = null;
+    /** Loopback HTTP API доски (#101): сервер, если включён строкой плагина. */
+    let apiRegistration = null;
 
     /**
      * Единый cleanup плагина: отмена доставок и детей, закрытие наблюдателей и
@@ -696,6 +734,15 @@ let childrenRegistration = null;
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
       }
+
+      // API доски (#101): закрываем loopback-сервер, чтобы порт не висел.
+      try {
+        void apiRegistration?.close?.();
+      } catch (error) {
+        log(ctx, "warn", `API доски не остановился: ${error?.message ?? error}`);
+      }
+      apiRegistration = null;
+      metricsTimers.clear();
 
       // 3. Снимаем службу канала. cordis снимает службу вместе с файбером
       //    плагина, но явный disposer делает это предсказуемо и идемпотентно.
@@ -808,6 +855,14 @@ let childrenRegistration = null;
                 .map((item) => `#${item.cardId ?? "?"} (попыток ${item.attempts ?? 1}${item.lastError ? `, ${String(item.lastError).slice(0, 60)}` : ""})`)
                 .join("; ");
               lines.push(`файловая очередь нарядов: ${queued.length} (${summary}); ${sample}`);
+            }
+            // YouTrack-расхождение (#101): merged без tracker на доске, которая
+            // трекером пользуется (внешний инструмент не поставит State=Done).
+            try {
+              const cards = readBoardCards(root);
+              if (cards) lines.push(...trackerWarnings(cards));
+            } catch {
+              /* метрики/трекер — подсказка, не повод ломать чтение доски */
             }
             return lines;
           } catch {
@@ -1309,6 +1364,7 @@ let childrenRegistration = null;
             // уехать дальше, пока наряд ждал в очереди.
             if (options.fromQueue && !retryStillCurrent(key, item)) {
               diagEvent({ board: root, step: "queue-stale", key, card: item.cardId ?? null, session: item.sessionId ?? null, status: item.status ?? null });
+              boardEvent(root, { type: "deliver.stale", card: item.cardId, session: item.sessionId, status: item.status ?? "" });
               dropPending(key);
               return;
             }
@@ -1336,6 +1392,15 @@ let childrenRegistration = null;
                 reportRoleMismatches(root);
                 dropPending(key);
                 diagEvent({ board: root, step: "delivered", key, attempts: attempt, fromQueue: options.fromQueue === true, card: item.cardId ?? null, session: item.sessionId ?? null });
+                boardEvent(root, {
+                  type: "deliver.delivered",
+                  card: item.cardId,
+                  session: item.sessionId,
+                  kind: item.kind ?? "",
+                  attempts: attempt,
+                  fromQueue: options.fromQueue === true ? true : undefined,
+                });
+                refreshMetrics(root);
                 return;
               }
               if (result.permanent === true) {
@@ -1343,6 +1408,13 @@ let childrenRegistration = null;
                 diagEvent({ board: root, step: "deliver-permanent-failed", key, kind: result.kind ?? null, card: item.cardId ?? null, session: item.sessionId ?? null, error: result.error ?? "" });
                 log(ctx, "warn", `наряд по #${item.cardId} снят: ${deliveryReason(result.kind, result.error ?? "получатель недоступен")}`);
                 dropPending(key);
+                boardEvent(root, {
+                  type: "deliver.permanent_failed",
+                  card: item.cardId,
+                  session: item.sessionId,
+                  kind: result.kind ?? "",
+                  error: result.error ?? "",
+                });
                 return;
               }
               // agent-busy и временные ошибки: наряд — в файловую очередь с причиной
@@ -1350,6 +1422,14 @@ let childrenRegistration = null;
               const delayMs = retryDelayMs(attempt, deliveryPolicy);
               const nextAttemptAt = nextAttemptIso(delayMs);
               rememberPending(key, item, { error: result.error ?? "", kind: result.kind ?? "failed", nextAttemptAt });
+              boardEvent(root, {
+                type: result.busy === true ? "deliver.busy" : "deliver.failed",
+                card: item.cardId,
+                session: item.sessionId,
+                kind: result.kind ?? "failed",
+                attempt,
+                error: result.error ?? "",
+              });
               diagEvent({
                 board: root,
                 step: "deliver-failed",
@@ -1367,6 +1447,14 @@ let childrenRegistration = null;
                 // очереди до следующего тика/старта. Это не потеря и не эскалация.
                 diagEvent({ board: root, step: "delivery-queued", key, kind: result.kind ?? "failed", busy: result.busy === true, attempts: attempt, nextInMs: delayMs, nextAttemptAt, card: item.cardId ?? null, session: item.sessionId ?? null });
                 log(ctx, "warn", `наряд по #${item.cardId} в файловой очереди (${deliveryReason(result.kind, result.error ?? "ошибка")}), попыток ${attempt}, повтор через ${Math.round(delayMs / 1000)} с`);
+                boardEvent(root, {
+                  type: "deliver.queued",
+                  card: item.cardId,
+                  session: item.sessionId,
+                  kind: result.kind ?? "failed",
+                  attempts: attempt,
+                  nextAttemptAt,
+                });
                 return;
               }
               diagEvent({ board: root, step: "deliver-retry", key, kind: result.kind ?? "failed", busy: result.busy === true, attempt, nextInMs: delayMs, nextAttemptAt, card: item.cardId ?? null, session: item.sessionId ?? null });
@@ -1374,6 +1462,7 @@ let childrenRegistration = null;
               if (disposed) return;
               if (!retryStillCurrent(key, item)) {
                 diagEvent({ board: root, step: "deliver-retry-stale", key, card: item.cardId ?? null, session: item.sessionId ?? null });
+                boardEvent(root, { type: "deliver.stale", card: item.cardId, session: item.sessionId, kind: item.kind ?? "" });
                 dropPending(key);
                 return;
               }
@@ -1508,6 +1597,7 @@ let childrenRegistration = null;
         } catch (error) {
           log(ctx, "warn", `не разобрал стартовое состояние доски: ${error?.message ?? error}`);
         }
+        refreshMetrics(root);
         // Прошлый запуск не смог доставить наряд — пробуем снова. Идём через тот
         // же deliverOnce: если объявление выше уже взяло наряд в работу, повтор
         // не отправит второе сообщение.
@@ -1554,6 +1644,7 @@ let childrenRegistration = null;
         const before = previous;
         previous = next;
         announce(before, next);
+        refreshMetrics(root);
         syncWatch();
       };
       const onEvent = () => {
@@ -1617,6 +1708,39 @@ let childrenRegistration = null;
         }
       }, deliveryPolicy.retryTickMs);
       timers.add(queueTimer);
+    }
+
+    // Внешний API по loopback (ТЗ §5.7, #101): файлы `.events`/`.metrics.json`
+    // обязательны, HTTP — опционален и по умолчанию выключен. Включается
+    // `api: { enabled: true, port }` в строке плагина; слушает только 127.0.0.1,
+    // без внешней auth.
+    if (config?.api?.enabled === true && !disposed) {
+      try {
+        const api = createApiServer({
+          boards: () => watchedBoards(),
+          log: (level, message) => log(ctx, level, message),
+        });
+        const port = Number.isFinite(Number(config?.api?.port)) ? Number(config.api.port) : 8787;
+        apiRegistration = api;
+        void api
+          .listen(port, "127.0.0.1")
+          .then((address) => {
+            if (disposed) {
+              void api.close();
+              return;
+            }
+            diagEvent({ step: "api-start", port: address.port, host: address.address, boards: watchedBoards().length });
+            log(ctx, "info", `API доски слушает http://127.0.0.1:${address.port}`);
+          })
+          .catch((error) => {
+            diagEvent({ step: "api-failed", error: String(error?.message ?? error) });
+            log(ctx, "warn", `API доски не поднялся: ${error?.message ?? error}`);
+            apiRegistration = null;
+          });
+      } catch (error) {
+        diagEvent({ step: "api-failed", error: String(error?.message ?? error) });
+        log(ctx, "warn", `API доски не создан: ${error?.message ?? error}`);
+      }
     }
 
     // Роль сессии узнаём сами: DSH объявляет выбор пресета глобальным событием

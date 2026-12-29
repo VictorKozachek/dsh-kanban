@@ -45,6 +45,9 @@ for file in bin/task-new.sh bin/task-move.sh bin/task-commit.sh bin/board-status
   dsh-kanban/lib/watcher-state.js dsh-kanban/lib/session-log.js dsh-kanban/lib/resume.js \
   .kanban/board.json bin/board-refresh.sh bin/board-refresh.mjs \
   bin/task-archive.sh bin/task-archive.mjs \
+  bin/kanban-event.sh bin/kanban-event.mjs bin/board-metrics.sh bin/board-metrics.mjs \
+  dsh-kanban/lib/events.js dsh-kanban/lib/metrics.js dsh-kanban/lib/tracker.js \
+  dsh-kanban/lib/board-cards.js \
   .agents/skills/write-tests/SKILL.md .agents/skills/review-compat/SKILL.md \
   .agents/skills/checkin/SKILL.md .agents/skills/checkout/SKILL.md; do
   if [[ -f "$TARGET/$file" ]]; then ok "скопирован $file"; else bad "скопирован $file"; fi
@@ -57,10 +60,11 @@ assert value.get("minTodo") == 3
 PY
 then ok "board.json валиден и minTodo=3"; else bad "board.json валиден и minTodo=3"; fi
 
-if grep -q 'worktrees/' "$TARGET/.gitignore" && grep -q '.kanban/.watcher-state.json' "$TARGET/.gitignore"; then
-  ok ".gitignore закрывает worktrees и состояние сторожа"
+if grep -q 'worktrees/' "$TARGET/.gitignore" && grep -q '.kanban/.watcher-state.json' "$TARGET/.gitignore" &&
+   grep -q '.kanban/.events/' "$TARGET/.gitignore" && grep -q '.kanban/.metrics.json' "$TARGET/.gitignore"; then
+  ok ".gitignore закрывает worktrees, состояние сторожа, события и метрики"
 else
-  bad ".gitignore закрывает worktrees и состояние сторожа"
+  bad ".gitignore закрывает worktrees, состояние сторожа, события и метрики"
 fi
 
 if out="$("$ROOT/bin/kanban-init.sh" "$TARGET" 2>&1)" && grep -q 'скопировано: 0' <<<"$out"; then

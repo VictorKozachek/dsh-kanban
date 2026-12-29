@@ -51,6 +51,7 @@ BIN_FILES=(
   task-new.sh task-move.sh task-assign.sh task-commit.sh spec-new.sh
   backlog-fill.sh board-sync.sh board-children.sh board-status.sh board-status.mjs
   board-refresh.sh board-refresh.mjs task-archive.sh task-archive.mjs
+  kanban-event.sh kanban-event.mjs board-metrics.sh board-metrics.mjs
   node.sh doctor.sh doctor.mjs
 )
 
@@ -96,6 +97,12 @@ copy_file "$ROOT/dsh-kanban/lib/watcher-roles.js" "$TARGET/dsh-kanban/lib/watche
 copy_file "$ROOT/dsh-kanban/lib/watcher-state.js" "$TARGET/dsh-kanban/lib/watcher-state.js"
 copy_file "$ROOT/dsh-kanban/lib/session-log.js" "$TARGET/dsh-kanban/lib/session-log.js"
 copy_file "$ROOT/dsh-kanban/lib/resume.js" "$TARGET/dsh-kanban/lib/resume.js"
+# События, метрики и tracker (#101): их берут bin/kanban-event.mjs,
+# bin/board-metrics.mjs и doctor.
+copy_file "$ROOT/dsh-kanban/lib/events.js" "$TARGET/dsh-kanban/lib/events.js"
+copy_file "$ROOT/dsh-kanban/lib/metrics.js" "$TARGET/dsh-kanban/lib/metrics.js"
+copy_file "$ROOT/dsh-kanban/lib/tracker.js" "$TARGET/dsh-kanban/lib/tracker.js"
+copy_file "$ROOT/dsh-kanban/lib/board-cards.js" "$TARGET/dsh-kanban/lib/board-cards.js"
 for skill in write-tests review-compat checkin checkout; do
   copy_file "$ROOT/.agents/skills/$skill/SKILL.md" "$TARGET/.agents/skills/$skill/SKILL.md"
 done
@@ -125,6 +132,8 @@ else
       printf '.kanban/.lock\n.kanban/.watcher-pending.json\n.kanban/.watcher-resume.json\n.kanban/.watcher-stale.json\n'
       # `**` — чтобы игнор работал и у подкаталожных досок (aif-project: backend, backend/bff, …).
       printf '**/.kanban/.locks/\n**/.kanban/.sync/\n'
+      # Журнал событий, метрики и идемпотентность API (#101) — служебные.
+      printf '**/.kanban/.events/\n**/.kanban/.metrics.json\n**/.kanban/.api-requests.json\n'
       printf '.kanban/.workers.json\n.kanban/worktrees.json\n'
       printf 'worktrees/\n.worktrees/\n'
     } >> "$TARGET/.gitignore"

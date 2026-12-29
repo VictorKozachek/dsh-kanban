@@ -28,6 +28,7 @@ const diagFile = path.join(home, "diag.json");
 process.env.DSH_HOME = home;
 process.env.DSH_KANBAN_DIAG_PATH = diagFile;
 const { apply } = await import("../lib/index.js");
+const { readEvents } = await import("../lib/events.js");
 
 let passed = 0;
 let failed = 0;
@@ -173,6 +174,15 @@ await check("agent-busy: наряд повторяется с backoff и дох�
   assert.equal(diagSteps("deliver-permanent-failed").length, 0, "busy не должен считаться permanent");
   assert.equal(diagSteps("delivered").length, 1);
   assert.ok(ctx.infos.some((line) => /agent-busy/.test(line)), `в логе нет упоминания занятости: ${JSON.stringify(ctx.infos)}`);
+
+  // Журнал событий доски (#101): busy и доставка видны внешнему потребителю.
+  const types = readEvents(board).map((event) => event.type);
+  assert.equal(types.filter((type) => type === "deliver.busy").length, 2, "два busy — два события deliver.busy");
+  const delivered = readEvents(board, { type: "deliver.delivered" });
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].card, "060");
+  assert.equal(delivered[0].attempts, 3);
+  assert.equal(delivered[0].session, REVIEWER);
   ctx.pick("dispose")();
 });
 
@@ -283,6 +293,7 @@ await check("permanent-ошибка не ретраится и снимаетс�
   assert.deepEqual(pendingEntries(board), {}, "permanent-ошибка не должна оседать в очереди");
   assert.deepEqual(deliveredKeys(board), []);
   assert.ok(ctx.warns.some((line) => line.includes("снят")), `в логе нет сообщения о снятии наряда: ${JSON.stringify(ctx.warns)}`);
+  assert.equal(readEvents(board, { type: "deliver.permanent_failed" }).length, 1, "permanent — событие deliver.permanent_failed");
   ctx.pick("dispose")();
 });
 
@@ -338,6 +349,7 @@ await check("устаревший наряд в очереди снимаетс�
   await sleep(80);
   assert.equal(ctx.calls.length, 0, "устаревший наряд не должен отправляться");
   assert.deepEqual(pendingEntries(board), {}, "устаревший наряд остался в очереди");
+  assert.equal(readEvents(board, { type: "deliver.stale" }).length, 1, "снятый устаревший наряд — событие deliver.stale");
   ctx.pick("dispose")();
 });
 

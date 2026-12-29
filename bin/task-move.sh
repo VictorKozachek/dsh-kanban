@@ -433,6 +433,11 @@ set_field() {
   mv "$tmp" "$card"
 }
 
+# Что было до перехода — для журнала событий (#101).
+old_owner="$(field_of owner)"
+old_role="$(field_of role)"
+old_tracker="$(field_of tracker)"
+
 set_field status "$status"
 set_field updated "$stamp"
 [[ -n "$OWNER" ]] && set_field owner "$(yaml_value "$OWNER")"
@@ -496,6 +501,40 @@ if [[ -n "$NOTE" ]]; then
 
   printf '\n- %s [%s]\n' "$stamp" "$status" >> "$card"
   printf '%s\n' "$NOTE" | sed 's/^/  /' >> "$card"
+fi
+
+# ── Журнал событий доски (#101) ───────────────────────────────────────────────
+# Кто/что/когда: move, асайн и merged видны внешнему потребителю (файлы
+# `.kanban/.events/*.jsonl`). Журнал — подсказка: его ошибка не ломает переход.
+new_owner="$(field_of owner)"
+new_role="$(field_of role)"
+tracker="$(field_of tracker)"
+emit_event() {
+  local script="$ROOT/bin/kanban-event.sh"
+  [[ -f "$script" ]] || return 0
+  "$script" --root "$ROOT" "$@" >/dev/null 2>&1 || true
+}
+if [[ "$current" != "$status" ]]; then
+  emit_event --type card.status_changed --card "$id" --from "$current" --to "$status" \
+    --actor "${DSH_SESSION_ID:-}" --owner "$new_owner" --role "$new_role"
+fi
+if [[ "$new_owner" != "$old_owner" ]]; then
+  emit_event --type card.assigned --card "$id" --from "$old_owner" --to "$new_owner" \
+    --status "$status" --owner "$new_owner" --role "$new_role" --actor "${DSH_SESSION_ID:-}"
+fi
+if [[ "$status" == "merged" && "$current" != "merged" ]]; then
+  # Хук для внешнего YouTrack-инструмента: трекер и признак «его нет».
+  tracker_missing=0
+  case "$(printf '%s' "$tracker" | tr '[:upper:]' '[:lower:]')" in
+    ""|tbd|todo|none|n/a|na|—|-|\?) tracker_missing=1 ;;
+  esac
+  if [[ "$tracker_missing" == "1" ]]; then
+    emit_event --type card.merged --card "$id" --from "$current" --to merged \
+      --tracker "$tracker" --owner "$new_owner" --actor "${DSH_SESSION_ID:-}" --bool trackerMissing
+  else
+    emit_event --type card.merged --card "$id" --from "$current" --to merged \
+      --tracker "$tracker" --owner "$new_owner" --actor "${DSH_SESSION_ID:-}"
+  fi
 fi
 
 # BOARD.md после move (#100, ТЗ §5.3): плагин отчёт не генерирует — зовёт

@@ -593,6 +593,11 @@ function makeGitRepo(name) {
       ".kanban/.watcher-roles.json",
       ".kanban/.watcher-pending.json",
       ".kanban/.workers.json",
+      ".kanban/.metrics.json",
+      ".kanban/.events/",
+      ".kanban/.api-requests.json",
+      ".kanban/.lock",
+      ".kanban/.locks/",
       "",
     ].join("\n"),
   );

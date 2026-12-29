@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 import zlib from "node:zlib";
 
 import { writeSnapshot } from "../lib/board-md.js";
+import { appendEvent } from "../lib/events.js";
 
 const DOCTOR = path.resolve(import.meta.dirname, "..", "..", "bin", "doctor.mjs");
 let passed = 0;
@@ -54,7 +55,10 @@ function makeWorld({ broken = false } = {}) {
   }
   fs.writeFileSync(path.join(project, "AGENTS.md"), "# правила\n");
   // Как после bin/kanban-init.sh: служебные файлы доски не должны пачкать дерево.
-  fs.writeFileSync(path.join(project, ".gitignore"), "worktrees/\n**/.kanban/.sync/\n**/.kanban/.locks/\n");
+  fs.writeFileSync(
+    path.join(project, ".gitignore"),
+    "worktrees/\n**/.kanban/.sync/\n**/.kanban/.locks/\n**/.kanban/.events/\n**/.kanban/.metrics.json\n**/.kanban/.api-requests.json\n",
+  );
   fs.writeFileSync(path.join(project, ".kanban", ".watcher-roles.json"), JSON.stringify({ worker: UUID }));
   const git = (...args) =>
     spawnSync("git", ["-C", project, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -489,6 +493,97 @@ await check("пустая очередь — ok", async () => {
   const item = report.checks.find((entry) => entry.name === "pending");
   assert.equal(item.level, "ok", JSON.stringify(item));
   assert.equal(status, 0);
+});
+
+console.log("== doctor: события, метрики, tracker и .gitignore (#101)");
+
+await check("tracker: merged без tracker на доске с трекером — warn; без трекера — ok", async () => {
+  const world = makeWorld();
+  const { status, report } = runDoctor(world);
+  const plain = report.checks.find((entry) => entry.name === "tracker");
+  assert.equal(plain.level, "ok", JSON.stringify(plain));
+  assert.match(plain.detail, /не используется/);
+  assert.equal(status, 0);
+
+  // Доска пользуется трекером: у 001 tracker есть, 002 слита без него.
+  fs.writeFileSync(
+    path.join(world.project, ".kanban", "tasks", "001.md"),
+    ['---', 'id: "001"', 'title: Проба', 'status: todo', 'owner: ""', 'tracker: "ABC-1"', '---', ''].join("\n"),
+  );
+  fs.writeFileSync(
+    path.join(world.project, ".kanban", "tasks", "002.md"),
+    ['---', 'id: "002"', 'title: Слита без трекера', 'status: merged', 'owner: ""', '---', ''].join("\n"),
+  );
+  const { status: code, report: withTracker } = runDoctor(world);
+  const item = withTracker.checks.find((entry) => entry.name === "tracker");
+  assert.equal(item.level, "warn", JSON.stringify(item));
+  assert.match(item.detail, /#002 merged, но tracker не заполнен/);
+  assert.match(item.fix, /validate_cards\.py/);
+  assert.equal(code, 1);
+});
+
+await check("метрики: файл читается, проблемы WIP/очереди видны", async () => {
+  const world = makeWorld();
+  const metricsFile = path.join(world.project, ".kanban", ".metrics.json");
+  fs.writeFileSync(
+    metricsFile,
+    JSON.stringify({
+      version: 1,
+      board: world.project,
+      cards: { total: 2, byStatus: { "in-progress": 2 } },
+      wip: { count: 4, limit: 3, overLimit: true, cards: [] },
+      undelivered: { count: 1, byStatus: { busy: 1 }, entries: [] },
+      tracker: { issues: [] },
+    }),
+  );
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "метрики");
+  assert.equal(item.level, "warn", JSON.stringify(item));
+  assert.match(item.detail, /WIP 4 > 3/);
+  assert.match(item.detail, /недоставленных нарядов: 1/);
+  assert.equal(status, 1);
+
+  fs.writeFileSync(
+    metricsFile,
+    JSON.stringify({
+      version: 1,
+      board: world.project,
+      cards: { total: 1, byStatus: { todo: 1 } },
+      wip: { count: 1, limit: 3, overLimit: false, cards: [] },
+      undelivered: { count: 0, byStatus: {}, entries: [] },
+      tracker: { issues: [] },
+    }),
+  );
+  const clean = runDoctor(world);
+  const okItem = clean.report.checks.find((entry) => entry.name === "метрики");
+  assert.equal(okItem.level, "ok", JSON.stringify(okItem));
+  assert.match(okItem.detail, /WIP 1\/3, очередь 0/);
+  assert.equal(clean.status, 0);
+});
+
+await check("события: журнал .events виден в doctor", async () => {
+  const world = makeWorld();
+  const before = runDoctor(world).report.checks.find((entry) => entry.name === "события");
+  assert.equal(before.level, "ok");
+  assert.match(before.detail, /ещё нет/);
+  appendEvent(world.project, { type: "card.status_changed", card: "001", from: "todo", to: "in-progress" });
+  const { report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "события");
+  assert.equal(item.level, "ok", JSON.stringify(item));
+  assert.match(item.detail, /файлов 1/);
+  assert.match(item.detail, /card\.status_changed/);
+});
+
+await check(".gitignore без .events/.metrics.json — предупреждение", async () => {
+  const world = makeWorld();
+  fs.writeFileSync(path.join(world.project, ".gitignore"), "worktrees/\n");
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "gitignore");
+  assert.equal(item.level, "warn", JSON.stringify(item));
+  assert.match(item.detail, /\.kanban\/\.events\//);
+  assert.match(item.detail, /\.kanban\/\.metrics\.json/);
+  assert.match(item.fix, /gitignore/);
+  assert.equal(status, 1);
 });
 
 console.log(`\nвсего: ${passed} ok, ${failed} провал(ов)`);

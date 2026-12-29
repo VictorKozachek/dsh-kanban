@@ -277,6 +277,15 @@ mode described in [KANBAN.md](KANBAN.md).
   `deliveryBackoffMs`, `deliveryBackoffMaxMs`, `deliveryRetryTickMs`); permanent errors drop it.
   The queue is visible in diagnostics, on the board ("Предупреждения"/"Warnings") and in
   `bin/doctor.sh` (kind, attempts, reason, next attempt).
+- **Events, metrics and read-only API:** scripts and the watcher append who/what/when events to
+  `.kanban/.events/<date>.jsonl` (`card.created/status_changed/assigned/merged`, `deliver.*`,
+  `lock.*`); `.kanban/.metrics.json` holds status counters, WIP vs limit, age in status, the
+  undelivered queue, tracker gaps and the last event (`bin/board-metrics.sh --json/--no-write/--check`).
+  Loopback HTTP API (off by default, `api: { enabled: true, port }`): read-only `/health`,
+  `/metrics`, `/cards`, `/events`, `/validate`, plus idempotent (by `requestId`) `/move` and
+  `/commit`. YouTrack: no token in the plugin — `card.merged` carries `tracker`/`trackerMissing`,
+  and merged cards without a tracker (on boards that use one) show up in the board warnings,
+  `bin/doctor.sh` and metrics.
 - **Artifact clones are not boards or cards**: `.build`, `target`, `.review-*`, `.dsh`, `.cache`,
   `node_modules`, `.git` (and `worktrees` for board discovery) are skipped by the watcher, the
   board readers and `bin/board-children.sh`; `ignore` in the plugin row or `.kanban/board.json`

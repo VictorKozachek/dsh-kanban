@@ -159,6 +159,16 @@ write_card() {
   } > "$path"
 }
 
+# Журнал событий доски (#101): card.created. Ошибка журнала не ломает создание.
+emit_created_event() {
+  local script="$ROOT/bin/kanban-event.sh" created_status="todo"
+  (( BACKLOG == 1 )) && created_status="backlog"
+  [[ -f "$script" ]] || return 0
+  "$script" --root "$ROOT" --type card.created --card "$id" --title "$TITLE" \
+    --status "$created_status" --owner "${OWNER:-}" --spec "$SPEC" --worktree "$1" \
+    --actor "${DSH_SESSION_ID:-}" >/dev/null 2>&1 || true
+}
+
 # --- worktree ---------------------------------------------------------------
 created_worktree=0
 if (( WITH_WORKTREE == 1 )); then
@@ -189,6 +199,7 @@ if (( created_worktree == 1 )); then
     echo "предупреждение: карточку не удалось закоммитить в ветку (нет git identity?)" >&2
     echo "             карточка всё равно видна исполнителю, но в слияние попадёт только после коммита" >&2
   fi
+  emit_created_event "$worktree"
   echo "задача $id: $card"
   echo "worktree: $worktree (ветка $branch, карточка закоммичена: $([[ $committed -eq 1 ]] && echo да || echo нет))"
   echo
@@ -208,6 +219,7 @@ else
     exit 1
   fi
   write_card "$card" "" ""
+  emit_created_event ""
   echo "задача $id: $card"
   echo "worktree не создан: работайте в текущей рабочей директории"
 fi
