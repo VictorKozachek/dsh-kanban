@@ -175,3 +175,10 @@ grep -lE "^owner: \"?$DSH_SESSION_ID\"?$" .kanban/tasks/*.md
 описание ролей — в `AGENTS.md`.
 
 Протокол целиком — в `AGENTS.md` в корне проекта.
+
+## Клоны и дубли
+
+`.build`, `.worktrees`, `worktrees`, `target`, `.review-*`, `.dsh`, `.cache`,
+`node_modules`, `.git` — артефакты, не карточки. Два файла с одним `id` в одной
+доске — ошибка `duplicate_card`.
+
