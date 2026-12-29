@@ -16,6 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
+import crypto from "node:crypto";
 
 import {
   ROLES,
@@ -65,6 +66,17 @@ function appendPresetEvent(home, uuid, agentPreset) {
   const file = path.join(home, "sessions", "project", `session-${uuid}`, "session.v4.jsonl.zstd");
   const frame = zlib.zstdCompressSync(
     Buffer.from(JSON.stringify({ type: "agent-preset/selected", seq: 99, time: 2000, data: { agentPreset } }) + "\n"),
+  );
+  fs.appendFileSync(file, frame);
+  return frame.length;
+}
+
+/** Дописать большой кадр с шумом (имитация живого лога на мегабайты). */
+function appendBulkFrame(home, uuid, bytes = 700_000) {
+  const file = path.join(home, "sessions", "project", `session-${uuid}`, "session.v4.jsonl.zstd");
+  const noise = crypto.randomBytes(bytes).toString("base64");
+  const frame = zlib.zstdCompressSync(
+    Buffer.from(JSON.stringify({ type: "assistant/message", seq: 50, time: 1500, data: { text: noise } }) + "\n"),
   );
   fs.appendFileSync(file, frame);
   return frame.length;
@@ -230,32 +242,60 @@ await check("кеш пресетов: изменившийся лог (mtime/р�
   assert.equal(after.mismatches[0].preset, "reviewer");
 });
 
-await check("кеш пресетов: живой лог дочитывается с хвоста, а не перечитывается целиком", async () => {
+await check("большой лог: читаются только голова и хвост, а не весь файл", async () => {
   resetPresetCache();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
-  writeSessionLog(home, A, { preset: "worker" });
-  // Надуем лог: много кадров, чтобы полное чтение было заметно дороже хвоста.
-  for (let index = 0; index < 20; index += 1) {
-    appendPresetEvent(home, A, "worker");
-  }
+  writeSessionLog(home, A, { preset: "standard", events: ["worker"] });
+  // Надуваем лог мегабайтами: событие выбора пресета осталось в первых кадрах.
+  for (let index = 0; index < 3; index += 1) appendBulkFrame(home, A, 700_000);
+  const file = path.join(home, "sessions", "project", `session-${A}`, "session.v4.jsonl.zstd");
+  const size = fs.statSync(file).size;
+  assert.equal(size > 1024 * 1024, true, "фикстура должна быть большой");
+
+  const board = makeBoard({ worker: A });
+  const result = checkRoleMap({ boardRoot: board, home });
+  assert.equal(result.ok, true, "пресет из первого кадра должен найтись");
+  const stats = presetCacheStats();
+  assert.equal(stats.reads, 1);
+  assert.equal(stats.bytesRead < size, true, `прочитано ${stats.bytesRead} из ${size} байт — весь лог читать нельзя`);
+  assert.equal(stats.bytesRead <= 1024 * 1024 + 256 * 1024, true, "читается голова + хвост, не больше");
+});
+
+await check("кеш пресетов: изменившийся живой лог перечитывается по голове и хвосту, а не целиком", async () => {
+  resetPresetCache();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
+  writeSessionLog(home, A, { preset: "standard", events: ["worker"] });
+  for (let index = 0; index < 3; index += 1) appendBulkFrame(home, A, 700_000);
+  const file = path.join(home, "sessions", "project", `session-${A}`, "session.v4.jsonl.zstd");
   const board = makeBoard({ worker: A });
   assert.equal(checkRoleMap({ boardRoot: board, home }).ok, true);
   const first = presetCacheStats();
-  assert.equal(first.reads, 1);
-  assert.equal(first.bytesRead > 0, true);
+  const sizeBefore = fs.statSync(file).size;
 
-  // Сессия сменила пресет: живой лог вырос на один кадр.
-  const appended = appendPresetEvent(home, A, "reviewer");
+  // Сессия сменила пресет: живой лог вырос на пару кадров (событие в конце).
+  appendPresetEvent(home, A, "reviewer");
+  const sizeAfter = fs.statSync(file).size;
   const after = checkRoleMap({ boardRoot: board, home });
   assert.equal(after.ok, false);
   assert.equal(after.mismatches[0].preset, "reviewer");
   const second = presetCacheStats();
-  assert.equal(second.reads, 2, "новый кадр должен быть прочитан");
-  assert.equal(
-    second.bytesRead - first.bytesRead,
-    appended,
-    "при росте лога читается только хвост, а не весь файл",
-  );
+  assert.equal(second.reads, 2, "хвост должен быть прочитан");
+  const delta = second.bytesRead - first.bytesRead;
+  assert.equal(delta <= 128 * 1024 + 256 * 1024, true, `прочитано ${delta} байт — изменившийся лог читается по голове и хвосту`);
+  assert.equal(delta < sizeAfter, true);
+  assert.equal(sizeAfter > sizeBefore, true);
+});
+
+await check("событие в хвосте большого лога важнее события в первых кадрах", async () => {
+  resetPresetCache();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
+  writeSessionLog(home, A, { preset: "standard", events: ["worker"] });
+  for (let index = 0; index < 3; index += 1) appendBulkFrame(home, A, 700_000);
+  // session-preset дописал событие в самый конец.
+  appendPresetEvent(home, A, "reviewer");
+  const board = makeBoard({ reviewer: A });
+  const result = checkRoleMap({ boardRoot: board, home });
+  assert.equal(result.ok, true, "последнее событие (хвост) должно победить");
 });
 
 console.log(`\nвсего: ${passed} ok, ${failed} провал(ов)`);

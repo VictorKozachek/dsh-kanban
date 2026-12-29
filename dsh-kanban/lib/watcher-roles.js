@@ -105,11 +105,18 @@ export function presetCacheStats() {
   return { reads: presetStats.reads, bytesRead: presetStats.bytesRead, entries: presetCache.size };
 }
 
+/** Сколько байт лога смотреть с начала и с конца (полный лог не читаем). */
+const HEAD_PROBE_BYTES = 128 * 1024;
+const HEAD_BYTES = 1024 * 1024;
+const TAIL_BYTES = 256 * 1024;
+/** Сколько первых кадров после заголовка считать «выбором пресета при создании». */
+const HEAD_FRAMES = 6;
+const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+
 /** Пресет из набора zstd-кадров: последнее `agent-preset/selected`, иначе базовая. */
 function presetFromFrames(frames, baseline) {
-  let preset = baseline;
-  // Последнее событие выбора пресета: смотрим кадры с конца и не разбираем
-  // остальные строки — полный `decodeLog` на 12-мегабайтном логе занимал секунды.
+  // Смотрим кадры с конца и не разбираем остальные строки — полный `decodeLog`
+  // на 12-мегабайтном логе занимал секунды.
   for (let index = frames.length - 1; index >= 0; index -= 1) {
     let text;
     try {
@@ -130,23 +137,81 @@ function presetFromFrames(frames, baseline) {
     }
     if (found !== "") return found;
   }
-  return preset;
+  return baseline;
 }
 
-/** Пресет из полного лога: заголовок первого кадра и события. */
-function readPresetFromBuffer(buffer) {
-  const { frames, torn } = splitFrames(buffer);
-  const consumed = Math.max(0, buffer.length - (torn ?? 0));
-  if (frames.length === 0) return { preset: "", consumed: 0 };
-  let headerPreset = "";
+/** Кадры из хвоста файла: хвост может начинаться с середины кадра — ищем магик. */
+function framesFromSuffix(suffix) {
+  const at = suffix.indexOf(ZSTD_MAGIC);
+  if (at < 0) return [];
+  return splitFrames(suffix.subarray(at)).frames;
+}
+
+function readBytes(fd, position, length) {
+  const buffer = Buffer.alloc(length);
+  const read = fs.readSync(fd, buffer, 0, length, position);
+  return buffer.subarray(0, read);
+}
+
+/** Пресет из заголовка (первый кадр лога). */
+function headerPresetOf(frames) {
   try {
     const first = zlib.zstdDecompressSync(frames[0]).toString("utf8").split("\n")[0];
     const header = JSON.parse(first);
-    if (typeof header?.agentPreset === "string") headerPreset = header.agentPreset;
+    return typeof header?.agentPreset === "string" ? header.agentPreset : "";
   } catch {
-    /* битый первый кадр — останемся без заголовка */
+    return "";
   }
-  return { preset: presetFromFrames(frames, headerPreset), consumed };
+}
+
+/**
+ * Пресет из лога: заголовок первого кадра, «создающий» выбор в первых кадрах и
+ * последнее событие в хвосте. Лог не читается целиком: у 12-мегабайтного лога
+ * диспетчера читается ~1.25 МБ (голова + хвост).
+ *
+ * @returns `{ preset, bytes }` — сколько байт реально прочитано.
+ */
+function readPresetFromFile(file, size) {
+  const fd = fs.openSync(file, "r");
+  try {
+    // Голова: сначала маленькая проба (обычно в первых кадрах уже есть выбор
+    // пресета при создании), до 1 МБ — только если в пробе события нет.
+    const probeLength = Math.min(size, HEAD_PROBE_BYTES);
+    let head = readBytes(fd, 0, probeLength);
+    let headFrames = splitFrames(head).frames;
+    let bytes = head.length;
+    if (size <= probeLength) {
+      // Маленький лог прочитан целиком — берём последнее событие.
+      return { preset: presetFromFrames(headFrames, headFrames.length > 0 ? headerPresetOf(headFrames) : ""), bytes };
+    }
+    const headerPreset = headFrames.length > 0 ? headerPresetOf(headFrames) : "";
+    let fromHead = presetFromFrames(headFrames.slice(0, 1 + HEAD_FRAMES), "");
+    // Расширяем пробу, только если в ней ещё не все «первые» кадры: если кадров
+    // уже достаточно, а события выбора нет — его и не будет (старая сессия).
+    if (fromHead === "" && headFrames.length <= 1 + HEAD_FRAMES && probeLength < HEAD_BYTES && size > probeLength) {
+      const target = Math.min(size, HEAD_BYTES);
+      const rest = readBytes(fd, probeLength, target - probeLength);
+      head = Buffer.concat([head, rest]);
+      bytes += rest.length;
+      headFrames = splitFrames(head).frames;
+      fromHead = presetFromFrames(headFrames.slice(0, 1 + HEAD_FRAMES), "");
+    }
+    // Хвост: событие, дописанное session-preset или последним изменением.
+    const tailLength = Math.min(size, TAIL_BYTES);
+    const tail = readBytes(fd, size - tailLength, tailLength);
+    bytes += tailLength;
+    const fromTail = presetFromFrames(framesFromSuffix(tail), "");
+    if (fromTail !== "") return { preset: fromTail, bytes };
+    // Выбор пресета при создании сессии — в первых кадрах; в синтетических
+    // коротких логах событие может лежать в одном кадре с заголовком.
+    return { preset: fromHead !== "" ? fromHead : headerPreset, bytes };
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      /* уже закрыт */
+    }
+  }
 }
 
 /**
@@ -154,11 +219,11 @@ function readPresetFromBuffer(buffer) {
  *
  * Чтение кешируется по пути лога и его `mtime`/размеру, общий для всех досок
  * процесса: десятки досок с одними и теми же сессиями не декодируют один лог
- * заново, а повторный вызов в пределах кеша файл не читает. Живой лог только
- * дописывается, поэтому при росте файла дочитывается лишь хвост после уже
- * разобранных кадров (полное чтение — первый раз, после переписывания лога или
- * мусорного хвоста). Пусто — лога нет или пресет в нём не записан (старая
- * сессия) — это «не проверено», а не расхождение.
+ * заново, а повторный вызов в пределах кеша файл не читает. Лог не читается
+ * целиком: заголовок + первые кадры (выбор при создании) + хвост. Живой лог
+ * только дописывается, поэтому изменившийся файл перечитывается лишь по голове
+ * и хвосту. Пусто — лога нет или пресет в нём не записан (старая сессия) — это
+ * «не проверено», а не расхождение.
  */
 export function presetOfLog(file) {
   const path_ = String(file);
@@ -172,55 +237,19 @@ export function presetOfLog(file) {
   const cached = presetCache.get(path_);
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.preset;
 
-  // Лог только дописывается: если он вырос, читаем лишь хвост после уже
-  // разобранных кадров и ищем событие в нём. Это дёшево даже для 12-МБ лога,
-  // который живой диспетчер дописывает каждую секунду.
-  if (cached && stat.size > cached.size && cached.offset > 0 && cached.offset <= stat.size) {
-    let fd = null;
-    try {
-      fd = fs.openSync(path_, "r");
-      const tailLength = stat.size - cached.offset;
-      const tail = Buffer.alloc(tailLength);
-      fs.readSync(fd, tail, 0, tailLength, cached.offset);
-      const { frames, torn } = splitFrames(tail);
-      const consumed = Math.max(0, tail.length - (torn ?? 0));
-      if (frames.length > 0) {
-        presetStats.reads += 1;
-        presetStats.bytesRead += tailLength;
-        const preset = presetFromFrames(frames, cached.preset);
-        presetCache.set(path_, {
-          mtimeMs: stat.mtimeMs,
-          size: cached.offset + consumed,
-          offset: cached.offset + consumed,
-          preset,
-        });
-        return preset;
-      }
-    } catch {
-      /* не удалось дочитать хвост — падаем в полное чтение */
-    } finally {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          /* уже закрыт */
-        }
-      }
-    }
-  }
-
-  // Полное чтение: первый раз, после переписывания лога или мусорного хвоста.
-  let buffer;
   try {
-    buffer = fs.readFileSync(path_);
+    // Лог изменился (или читаем впервые): голова + хвост, целиком не читаем.
+    // Лог обновляется только дописыванием, поэтому этого достаточно и для
+    // сменившего пресет живого лога (событие либо в первых кадрах, либо в хвосте).
+    const { preset, bytes } = readPresetFromFile(path_, stat.size);
+    presetStats.reads += 1;
+    presetStats.bytesRead += bytes;
+    presetCache.set(path_, { mtimeMs: stat.mtimeMs, size: stat.size, preset });
+    return preset;
   } catch {
+    presetCache.delete(path_);
     return "";
   }
-  presetStats.reads += 1;
-  presetStats.bytesRead += buffer.length;
-  const { preset, consumed } = readPresetFromBuffer(buffer);
-  presetCache.set(path_, { mtimeMs: stat.mtimeMs, size: consumed, offset: consumed, preset });
-  return preset;
 }
 
 /**
@@ -280,6 +309,8 @@ export function roleMismatchLines(result) {
   return (result?.mismatches ?? []).map((item) => {
     const actual = item.actual === "" ? `«${item.preset}»` : `«${item.actual}»`;
     const where = item.manual ? " (ручной id в строке плагина)" : "";
-    return `роль ${item.role}: сессия ${item.sessionId} имеет пресет ${actual}${where}`;
+    // Сверка отдаёт `sessionId`, агрегированный отчёт — `session`: поддерживаем оба.
+    const session = item.sessionId ?? item.session ?? "";
+    return `роль ${item.role}: сессия ${session} имеет пресет ${actual}${where}`;
   });
 }

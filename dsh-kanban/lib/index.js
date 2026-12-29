@@ -841,43 +841,135 @@ let childrenRegistration = null;
       roleCheckCache.set(key, { at: now, result });
       return result;
     };
-    /** Уже сообщённые расхождения: одно событие/предупреждение на набор, не на тик. */
-    const reportedRoleMismatches = new Set();
+    /**
+     * Отчёт о расхождениях — агрегированный. В большом проекте десятки досок с
+     * разными картами: событие/строка на доску вытесняют диагностику старта.
+     * Одно событие `roles-mismatch` (сколько досок, какие роли/пресеты) и одна
+     * строка warn на набор; повтор — только когда набор изменился.
+     */
+    const rolePending = new Set();
+    let roleFlushTimer = null;
+    let roleReportSignature = "";
+    const flushRoleReport = () => {
+      roleFlushTimer = null;
+      if (disposed) return;
+      const roots = [...rolePending];
+      rolePending.clear();
+      if (roots.length === 0) return;
+      const mismatches = new Map();
+      const unverified = new Map();
+      let boardsWithMismatch = 0;
+      let boardsUnverified = 0;
+      for (const root of roots) {
+        let result;
+        try {
+          result = roleCheckFor(root);
+        } catch {
+          continue;
+        }
+        if ((result.mismatches ?? []).length > 0) boardsWithMismatch += 1;
+        if ((result.unverified ?? []).length > 0) boardsUnverified += 1;
+        for (const item of result.mismatches ?? []) {
+          const key = `${item.role}|${item.sessionId}|${item.preset}|${item.actual}|${item.manual}`;
+          const entry = mismatches.get(key) ?? {
+            role: item.role,
+            session: item.sessionId,
+            preset: item.preset ?? "",
+            expected: item.role,
+            actual: item.actual ?? "",
+            manual: item.manual === true,
+            boards: 0,
+          };
+          entry.boards += 1;
+          mismatches.set(key, entry);
+        }
+        for (const item of result.unverified ?? []) {
+          const key = `${item.role}|${item.sessionId}`;
+          const entry = unverified.get(key) ?? { role: item.role, session: item.sessionId, boards: 0 };
+          entry.boards += 1;
+          unverified.set(key, entry);
+        }
+      }
+      // Сигнатура — набор различных расхождений, без счётчиков досок: повторная
+      // сверка того же набора (например, после доставки наряда по одной доске)
+      // не должна слать новое событие и строку в лог.
+      const signature = JSON.stringify([
+        [...mismatches.keys()].sort(),
+        [...unverified.keys()].sort(),
+      ]);
+      if (signature === roleReportSignature) return;
+      roleReportSignature = signature;
+      if (mismatches.size > 0) {
+        const items = [...mismatches.values()];
+        diagEvent({
+          step: "roles-mismatch",
+          boards: boardsWithMismatch,
+          total: items.length,
+          mismatches: items.slice(0, 20),
+        });
+        const sample = roleMismatchLines({ mismatches: items.slice(0, 3) });
+        const more = items.length > 3 ? `; ещё ${items.length - 3}` : "";
+        log(ctx, "warn", `карта ролей расходится с пресетами: досок ${boardsWithMismatch}, позиций ${items.length}: ${sample.join("; ")}${more}`);
+      }
+      if (unverified.size > 0) {
+        diagEvent({
+          step: "roles-unverified",
+          boards: boardsUnverified,
+          total: unverified.size,
+          roles: [...unverified.values()].slice(0, 20),
+          detail: "лог сессии не найден или в нём нет пресета — не проверено",
+        });
+      }
+    };
     const reportRoleMismatches = (root) => {
       if (root === undefined || root === null || root === "") return;
-      const result = roleCheckFor(root);
-      const lines = roleMismatchLines(result);
-      if (lines.length > 0) {
-        // Один и тот же набор расхождений у десятков досок — одно событие и одна
-        // строка в лог, а не по строке на доску (иначе диагностика вытесняется).
-        const signature = `mismatch|${JSON.stringify(configuredRoles)}|${lines.join("; ")}`;
-        if (!reportedRoleMismatches.has(signature)) {
-          reportedRoleMismatches.add(signature);
-          diagEvent({
-            board: String(root),
-            step: "roles-mismatch",
-            mismatches: result.mismatches.map((item) => ({ role: item.role, session: item.sessionId, preset: item.preset ?? "", expected: item.role, manual: item.manual === true })),
-          });
-          for (const line of lines) log(ctx, "warn", `карта ролей расходится с пресетами: ${line}`);
+      rolePending.add(String(root));
+      if (roleFlushTimer || disposed) return;
+      roleFlushTimer = setTimeout(flushRoleReport, 50);
+      timers.add(roleFlushTimer);
+    };
+
+    /**
+     * Сверка карт ролей после старта — вне apply. Десятки досок с разными
+     * картами читают логи сессий; синхронная проверка в apply блокировала бы
+     * запуск плагина. Идёт по одной доске с уступками циклу событий и только
+     * агрегирует результат в отчёт.
+     */
+    let roleAuditTimer = null;
+    const auditRoleMaps = (roots) => {
+      if (disposed || roots.length === 0) return;
+      let index = 0;
+      const step = () => {
+        roleAuditTimer = null;
+        if (disposed) return;
+        const started = Date.now();
+        while (index < roots.length && Date.now() - started < 20) {
+          const root = roots[index++];
+          try {
+            const result = roleCheckFor(root);
+            if ((result.mismatches ?? []).length > 0 || (result.unverified ?? []).length > 0) {
+              rolePending.add(String(root));
+            }
+          } catch {
+            /* сверка — подсказка, не должна ронять сторож */
+          }
         }
-      }
-      if ((result.unverified ?? []).length > 0) {
-        const signature = `unverified|${JSON.stringify(configuredRoles)}|${result.unverified.map((item) => `${item.role}:${item.sessionId}`).join(",")}`;
-        if (!reportedRoleMismatches.has(signature)) {
-          reportedRoleMismatches.add(signature);
-          diagEvent({
-            board: String(root),
-            step: "roles-unverified",
-            roles: result.unverified.map((item) => ({ role: item.role, session: item.sessionId })),
-            detail: "лог сессии не найден — пресет не проверить",
-          });
+        if (index < roots.length) {
+          roleAuditTimer = setTimeout(step, 0);
+          timers.add(roleAuditTimer);
+        } else if (rolePending.size > 0) {
+          flushRoleReport();
         }
-      }
+      };
+      roleAuditTimer = setTimeout(step, roleAuditDelayMs);
+      timers.add(roleAuditTimer);
     };
     // Паузы настраиваются: тесты доставки берут короткие, живой профиль — обычные.
     // TTL ключей состояния сторожа (`.watcher-state.json`): старые ключи не копятся
     // вечно. Дни — из `stateTtlDays`, по умолчанию 14.
     const stateTtl = stateTtlMs(config);
+    // Ленивая сверка карт ролей запускается после старта (не в apply).
+    const roleAuditDelayMs = Number.isFinite(config?.roleAuditDelayMs) && config.roleAuditDelayMs >= 0 ? Number(config.roleAuditDelayMs) : 2000;
     const debounceMs = Number.isFinite(config?.debounceMs) ? Number(config.debounceMs) : DEBOUNCE_MS;
     const catchUpMs = Number.isFinite(config?.catchUpMs) ? Number(config.catchUpMs) : CATCH_UP_MS;
     const deliveryConcurrency = Number.isFinite(config?.deliveryConcurrency) && config.deliveryConcurrency > 0 ? Math.floor(config.deliveryConcurrency) : DELIVERY_CONCURRENCY;
@@ -1023,9 +1115,6 @@ let childrenRegistration = null;
       // Автокарту ролей читаем с доски: она переживает перезапуск профиля.
       // Ручной конфиг главнее — он остаётся на случай, когда событие не пришло.
       const boardRoles = rolesFor(root);
-      // Карта ролей могла разойтись с пресетами сессий (сессию пересоздали, пресет
-      // сменили вручную) — это видно в диагностике, логе и на экране доски.
-      reportRoleMismatches(root);
       for (const [role, sessionId] of Object.entries(loadState(path.join(String(board), ".kanban", ROLES_FILE)))) {
         if (!configuredRoles[role] && !boardRoles[role]) boardRoles[role] = String(sessionId);
       }
@@ -1121,6 +1210,8 @@ let childrenRegistration = null;
             // Merge со свежим файлом: ключи, добавленные другим обходом, не теряются,
             // а снятый ключ не возвращается из устаревшего снимка в памяти.
             state = mergeWatcherState(stateFile, { add: { [key]: new Date().toISOString() } }, { ttlMs: stateTtl }).keys;
+            // Доставка по доске — повод сверить её карту ролей (отчёт агрегируется).
+            reportRoleMismatches(root);
             if (pending[key]) {
               delete pending[key];
               saveState(pendingFile, pending);
@@ -1481,6 +1572,10 @@ let childrenRegistration = null;
         log(ctx, "warn", `авто-возврат сессий не сработал: ${error?.message ?? error}`);
       });
     }
+
+    // Сверка карт ролей с пресетами — отложенно после старта: apply не должен
+    // читать логи сессий (в большом проекте это десятки досок и сотни мегабайт).
+    auditRoleMaps(watchedBoards());
 
     applyRecord.boards = watchedBoards().length;
     applyRecord.watchers = watchers.length;
