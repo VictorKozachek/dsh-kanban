@@ -237,21 +237,37 @@ export function createApiServer(options = {}) {
     res.end(text);
   };
 
+  /**
+   * Прочитать тело запроса. Большое тело НЕ рвёт сокет: остаток дренируется
+   * (не копится в памяти), а обработчик отвечает 413 с `Connection: close` —
+   * иначе клиент получал ECONNRESET вместо ответа.
+   *
+   * @returns `{ ok: true, text }` либо `{ ok: false, reason: "too_large" | "aborted" }`.
+   */
   const readBody = (req) =>
-    new Promise((resolve, reject) => {
+    new Promise((resolve) => {
       let size = 0;
+      let tooLarge = false;
+      let settled = false;
       const chunks = [];
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
       req.on("data", (chunk) => {
+        if (tooLarge) return; // дренируем в /dev/null, не копим
         size += chunk.length;
         if (size > BODY_LIMIT) {
-          reject(Object.assign(new Error("тело запроса больше предела"), { code: "too_large" }));
-          req.destroy();
+          tooLarge = true;
+          chunks.length = 0;
           return;
         }
         chunks.push(chunk);
       });
-      req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-      req.on("error", reject);
+      req.on("end", () => finish(tooLarge ? { ok: false, reason: "too_large" } : { ok: true, text: Buffer.concat(chunks).toString("utf8") }));
+      req.on("error", () => finish({ ok: false, reason: "aborted" }));
+      req.on("aborted", () => finish({ ok: false, reason: "aborted" }));
     });
 
   const handler = async (req, res) => {
@@ -287,10 +303,13 @@ export function createApiServer(options = {}) {
       }
       let body = {};
       if (!readOnly) {
-        const raw = await readBody(req).catch(() => null);
-        if (raw === null) return json(res, 413, { ok: false, error: "too_large" });
+        const read = await readBody(req);
+        if (!read.ok) {
+          if (read.reason !== "too_large") return; // клиент оборвал — отвечать некому
+          return json(res, 413, { ok: false, error: "too_large", message: "тело запроса больше предела" }, { connection: "close" });
+        }
         try {
-          body = raw.trim() === "" ? {} : JSON.parse(raw);
+          body = read.text.trim() === "" ? {} : JSON.parse(read.text);
         } catch {
           return json(res, 400, { ok: false, error: "bad_request", message: "тело — не JSON" });
         }
@@ -341,11 +360,14 @@ export function createApiServer(options = {}) {
 
     if (route === "/move" || route === "/commit") {
       if (method !== "POST") return json(res, 405, { ok: false, error: "method_not_allowed" });
-      const raw = await readBody(req).catch(() => null);
-      if (raw === null) return json(res, 413, { ok: false, error: "too_large" });
+      const read = await readBody(req);
+      if (!read.ok) {
+        if (read.reason !== "too_large") return; // клиент оборвал — отвечать некому
+        return json(res, 413, { ok: false, error: "too_large", message: "тело запроса больше предела" }, { connection: "close" });
+      }
       let body;
       try {
-        body = raw.trim() === "" ? {} : JSON.parse(raw);
+        body = read.text.trim() === "" ? {} : JSON.parse(read.text);
       } catch {
         return json(res, 400, { ok: false, error: "bad_request", message: "тело — не JSON" });
       }

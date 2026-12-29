@@ -393,6 +393,41 @@ await check("pending-пометка requestId: чужой/упавший зап�
   await api.close();
 });
 
+await check("большое тело: 413 too_large (а не обрыв соединения) для /move и /validate", async () => {
+  const root = makeBoard("too-large");
+  const calls = [];
+  const api = createApiServer({
+    boards: [root],
+    runScript: async (...args) => {
+      calls.push(args);
+      return { ok: true, code: 0, stdout: "", stderr: "" };
+    },
+  });
+  const { port } = await api.listen(0);
+  const base = `http://127.0.0.1:${port}`;
+
+  // Большое тело: ответ 413 должен дойти (раньше сокет закрывался и клиент
+  // получал ECONNRESET).
+  const big = "x".repeat(300 * 1024);
+  const moveRes = await request(base, "POST", "/move", { board: root, id: "004", status: "todo", requestId: "e3", note: big });
+  assert.equal(moveRes.status, 413, `ожидался 413, получено ${moveRes.status}: ${moveRes.text.slice(0, 120)}`);
+  assert.equal(moveRes.json?.error, "too_large");
+  assert.equal(calls.length, 0, "слишком большой запрос не должен запускать скрипт доски");
+
+  const validateRes = await request(base, "POST", "/validate", { board: root, pad: big });
+  assert.equal(validateRes.status, 413, `ожидался 413, получено ${validateRes.status}`);
+  assert.equal(validateRes.json?.error, "too_large");
+
+  // Тело у предела обрабатывается как обычно (предел — 256 КБ).
+  const nearLimit = await request(base, "POST", "/validate", { board: root, pad: "y".repeat(250 * 1024) });
+  assert.equal(nearLimit.status, 200, nearLimit.text.slice(0, 120));
+
+  // Сервер после 413 жив и обслуживает следующие запросы.
+  const health = await request(base, "GET", "/health");
+  assert.equal(health.status, 200);
+  await api.close();
+});
+
 await check("POST /commit: аргументы task-commit, идемпотентность; POST /validate", async () => {
   const root = makeBoard("commit");
   const calls = [];
