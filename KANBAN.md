@@ -336,7 +336,7 @@ release/NJ-001 → [NJ-001] …, task/007 → [007] …
   показывается баннером «Неизвестный статус карточки», `bin/doctor.sh` даёт
   `fail`, `bin/task-move.sh` отказывает с кодом 2, `bin/board-status.sh` печатает
   строку `unknown_status`. Легаси-синоним `review` на время перехода ещё
-  принимается как `in-review`, но с предупреждением `legacy_status_alias` в UI,
+  принимается как `in-review` молча (без предупреждения в UI),
   диагностике сторожа и `doctor`; выключается флагом
   `{"allow_legacy_status_aliases": false}` в `.kanban/board.json` (default `true`
   до 1.0, потом — жёсткая ошибка).

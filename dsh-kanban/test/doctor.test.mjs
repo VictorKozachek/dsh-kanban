@@ -135,7 +135,7 @@ await check("карточка с неизвестным статусом — fai
   assert.equal(status, 2);
 });
 
-await check("легаси-синоним review в карточке — warn legacy_status_alias, код 1", async () => {
+await check("синоним review в карточке принимается без warning", async () => {
   const world = makeWorld();
   fs.writeFileSync(
     path.join(world.project, ".kanban", "tasks", "701.md"),
@@ -144,10 +144,9 @@ await check("легаси-синоним review в карточке — warn leg
   const { status, report } = runDoctor(world);
   const check7 = report.checks.find((item) => item.name === "статусы");
   assert.ok(check7, "нет проверки статусов");
-  assert.equal(check7.level, "warn", JSON.stringify(check7));
-  assert.match(check7.detail, /legacy_status_alias/);
-  assert.match(check7.fix, /allow_legacy_status_aliases/);
-  assert.equal(status, 1);
+  assert.equal(check7.level, "ok", JSON.stringify(check7));
+  assert.doesNotMatch(check7.detail, /legacy_status_alias/);
+  assert.equal(status, 0);
 });
 
 await check("board.json с allow_legacy_status_aliases:false делает review ошибкой", async () => {

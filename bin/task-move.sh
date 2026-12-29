@@ -130,7 +130,6 @@ resolve_status() {
   esac
   if [[ -n "$legacy" ]]; then
     if [[ "$(allow_legacy_aliases)" == "1" ]]; then
-      echo "legacy_status_alias: $context: статус «${raw}» принят как ${legacy} — впишите канонический (флаг allow_legacy_status_aliases, default true до 1.0)" >&2
       printf '%s' "$legacy"
       return 0
     fi

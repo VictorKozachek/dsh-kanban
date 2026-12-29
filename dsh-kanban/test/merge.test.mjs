@@ -111,13 +111,13 @@ check("неизвестный статус — ошибка unknown_status в о
   }
 });
 
-check("легаси-синоним review совпадает в обеих половинах", () => {
+check("синоним review совпадает в обеих половинах", () => {
   const core = coreParseStatus("review");
   const client = plugin.__internals.parseStatus("review");
   assert.equal(core.status, "in-review");
   assert.equal(client.status, "in-review");
-  assert.equal(core.warning.code, "legacy_status_alias");
-  assert.equal(client.warning.code, "legacy_status_alias");
+  assert.equal(core.warning, null);
+  assert.equal(client.warning, null);
   assert.throws(() => coreParseStatus("review", { allowLegacyAliases: false }), (error) => error.code === "unknown_status");
   assert.throws(() => plugin.__internals.parseStatus("review", { allowLegacyAliases: false }), (error) => error.code === "unknown_status");
 });

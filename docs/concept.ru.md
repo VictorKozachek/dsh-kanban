@@ -173,10 +173,11 @@ backlog | todo | in-progress | in-review | testing | ready | merged | blocked | 
   task-move, а не молчаливый `todo`;
 - легаси-алиасы на переходный период:
   - `review` → `in-review`;
-  - `done` → `merged` — полный синоним, **без предупреждения**;
-  `review` принимается с предупреждением `legacy_status_alias`;
+  - `done` → `merged` — полный синоним;
+  - `review` → `in-review` — синоним;
+  оба принимаются **без предупреждений**;
 - флаг `allow_legacy_status_aliases` (в `.kanban/board.json`) по умолчанию
-  `true` до 1.0; `false` превращает алиасы в `unknown_status`.
+  `true`; `false` превращает `review` в `unknown_status`.
 
 ## 8. Сторож: как наряд попадает в сессию
 

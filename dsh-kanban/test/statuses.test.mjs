@@ -141,17 +141,13 @@ check("пустой статус — не ошибка: карточка без 
   assert.equal(normalizeStatus("   "), "todo");
 });
 
-check("легаси-синоним review: in-review с предупреждением legacy_status_alias", () => {
+check("синоним review: in-review без предупреждения", () => {
   const parsed = parseStatus("review");
   assert.equal(parsed.status, "in-review");
   assert.equal(parsed.raw, "review");
-  assert.ok(parsed.warning, "должно быть предупреждение");
-  assert.equal(parsed.warning.code, "legacy_status_alias");
-  assert.equal(parsed.warning.status, "in-review");
-  assert.match(parsed.warning.hint, /allow_legacy_status_aliases/);
-  // Нотация (регистр/пробелы) тот же warning: словарь не расширяется, а запись приводится.
+  assert.equal(parsed.warning, null, "warning не нужен");
   assert.equal(parseStatus(" Review ").status, "in-review");
-  assert.equal(parseStatus(" Review ").warning.code, "legacy_status_alias");
+  assert.equal(parseStatus(" Review ").warning, null);
 });
 
 check("с allow_legacy_status_aliases: false синоним review — та же ошибка unknown_status", () => {
@@ -188,10 +184,10 @@ check("snapshotCards: неизвестный статус не подменяе�
   assert.equal(broken.broken, false, "карточка не считается битой");
 });
 
-check("snapshotCards: легаси-синоним разворачивается с предупреждением", () => {
+check("snapshotCards: синоним review разворачивается без предупреждения", () => {
   const card = snapshotCards([["003.md", '---\nid: "003"\nstatus: review\ntitle: Из ревью\n---\n']]).get("003");
   assert.equal(card.status, "in-review");
-  assert.equal(card.statusWarning.code, "legacy_status_alias");
+  assert.ok(!card.statusWarning, "предупреждения быть не должно");
   const strict = snapshotCards(
     [["004.md", '---\nid: "004"\nstatus: review\ntitle: Из ревью\n---\n']],
     { allowLegacyAliases: false }
@@ -228,7 +224,7 @@ check("клиент: parseCard отдаёт статус, ошибку и пре
 
   const legacy = clientParseCard("002.md", '---\nid: "002"\nstatus: review\ntitle: Из ревью\n---\n');
   assert.equal(legacy.status, "in-review");
-  assert.equal(legacy.statusWarning.code, "legacy_status_alias");
+  assert.ok(!legacy.statusWarning, "предупреждения быть не должно");
 
   const dropped = clientParseCard("003.md", '---\nid: "003"\nstatus: dropped\ntitle: Снято\n---\n');
   assert.equal(dropped.status, "dropped", "dropped рендерится, а не теряется");
@@ -272,7 +268,7 @@ await checkAsync("клиент: загрузчик отдаёт неизвест
     "ошибка видна в problems (UI: баннер)"
   );
   assert.equal(byId["002"].status, "in-review", "легаси-синоним принят");
-  assert.equal(byId["002"].statusWarning.code, "legacy_status_alias");
+  assert.ok(!byId["002"].statusWarning, "предупреждения быть не должно");
   assert.equal(byId["003"].status, "dropped", "dropped пришёл в свою колонку");
 });
 

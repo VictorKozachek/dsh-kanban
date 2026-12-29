@@ -180,7 +180,7 @@ assert.equal(normalizeStatus("testing"), "testing");
 // Закрытый словарь (ТЗ §5.2): `review` — пока легаси-синоним, но с warning.
 const reviewParsed = parseStatus("review");
 assert.equal(reviewParsed.status, "in-review", "review ведёт в код-ревью");
-assert.equal(reviewParsed.warning.code, "legacy_status_alias", "review — легаси-синоним с предупреждением");
+assert.equal(reviewParsed.warning, null, "review — синоним без предупреждения");
 assert.throws(
   () => parseStatus("review", { allowLegacyAliases: false }),
   (error) => error.code === "unknown_status",
@@ -233,7 +233,7 @@ assert.equal(normalizeStatus("ready"), "ready");
 assert.equal(normalizeStatus(" Merged "), "merged", "регистр и пробелы нормализуются");
 assert.equal(normalizeStatus("blocked"), "blocked");
 assert.equal(normalizeStatus("dropped"), "dropped");
-assert.equal(parseStatus("review").warning.code, "legacy_status_alias");
+assert.equal(parseStatus("review").warning, null);
 assert.equal(normalizeStatus("done"), "merged", "done — легаси-алиас на merged");
 assert.throws(() => normalizeStatus("что-то своё"), (error) => error.code === "unknown_status", "неизвестный статус — ошибка");
 

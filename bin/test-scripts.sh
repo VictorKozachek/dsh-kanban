@@ -2251,11 +2251,11 @@ else
   fail "карточка изменилась: $(grep -m1 '^status:' "$dict_card")"
 fi
 
-# Легаси-синоним review: принимается как in-review, но с предупреждением.
+# Легаси-синоним review: принимается как in-review молча.
 if ( cd "$dict_repo/worktrees/001" && ./bin/task-move.sh 001 review --role worker >"$WORK/dict2" 2>&1 ) &&
-   grep -q "legacy_status_alias" "$WORK/dict2" &&
+   ! grep -q "legacy_status_alias" "$WORK/dict2" &&
    grep -q "^status: in-review" "$dict_card"; then
-  pass "task-move: review → in-review с предупреждением legacy_status_alias"
+  pass "task-move: review → in-review без предупреждения"
 else
   fail "review: код $?, $(cat "$WORK/dict2"), $(grep -m1 '^status:' "$dict_card")"
 fi

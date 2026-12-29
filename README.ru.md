@@ -248,7 +248,7 @@ bin/node.sh bin/host-shutdown-check.mjs  # реальный graceful shutdown Ho
 - Девять колонок: `backlog → todo → in-progress → in-review → testing → ready → merged`,
   плюс `blocked` и `dropped`. `backlog` — нейтральная первая колонка: нарезанные, но ещё не
   выданные задачи, без владельца и роли. Словарь статусов закрыт: значение вне девяти
-  (`wip`, `done`, `заблокировано`; легаси-синоним `review` принимается с предупреждением
+  (`wip`, `заблокировано`; `review` и `done` принимаются как синонимы без предупреждений
   до 1.0) — ошибка `unknown_status`, а не молчаливый `backlog`/`todo`; она видна в UI,
   `bin/doctor.sh` и `bin/task-move.sh`.
 - Карточка показывает id, название, роль и сессию-владельца, ветку, расход токенов (с

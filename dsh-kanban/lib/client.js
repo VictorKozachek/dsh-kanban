@@ -141,16 +141,7 @@ window.__ModuleLoader__.load({
       if (synonym) return { status: synonym, raw: String(raw == null ? "" : raw), warning: null };
       const legacy = LEGACY_STATUS_ALIASES[value];
       if (legacy && allowLegacy) {
-        return {
-          status: legacy,
-          raw: String(raw == null ? "" : raw),
-          warning: {
-            code: "legacy_status_alias",
-            raw: String(raw == null ? "" : raw),
-            status: legacy,
-            hint: "«" + String(raw) + "» — легаси-синоним «" + legacy + "»: впишите канонический статус"
-          }
-        };
+        return { status: legacy, raw: String(raw == null ? "" : raw), warning: null };
       }
       const hint = legacy
         ? "«" + String(raw) + "» — легаси-синоним «" + legacy + "», его приём выключен (allow_legacy_status_aliases: false)"

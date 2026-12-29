@@ -184,16 +184,8 @@ export function parseStatus(raw, options = {}) {
   if (synonym) return { status: synonym, raw: String(raw ?? ""), warning: null };
   const legacy = LEGACY_STATUS_ALIASES[value];
   if (legacy && allowLegacy) {
-    return {
-      status: legacy,
-      raw: String(raw ?? ""),
-      warning: {
-        code: "legacy_status_alias",
-        raw: String(raw ?? ""),
-        status: legacy,
-        hint: `«${raw}» — легаси-синоним «${legacy}»: впишите канонический статус (флаг allow_legacy_status_aliases, default true до 1.0)`,
-      },
-    };
+    // Синоним принимается молча: владелец попросил не показывать предупреждения.
+    return { status: legacy, raw: String(raw ?? ""), warning: null };
   }
   throw new UnknownStatusError(raw, options);
 }

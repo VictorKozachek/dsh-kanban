@@ -898,9 +898,7 @@ assert.ok(unknownBanner, "нет баннера unknown_status");
 assert.match(collectText(unknownBanner).join(" "), /Неизвестный статус/, "в баннере — объяснение");
 assert.match(collectText(unknownBanner).join(" "), /wip/, "в баннере — само значение");
 const legacyNote = findNode(statusBoard.tree, (node) => node.props["data-kanban-legacy"] === "1");
-assert.ok(legacyNote, "нет предупреждения о легаси-синониме");
-assert.match(collectText(legacyNote).join(" "), /review/, "в предупреждении — синоним");
-assert.match(collectText(legacyNote).join(" "), /in-review/, "в предупреждении — канонический статус");
+assert.equal(legacyNote, null, "предупреждения о легаси-синониме быть не должно");
 
 // ── кнопка BOARD (#100): пересборка внешним kanban_sync ─────────────────────
 // Плагин BOARD не генерирует: кнопка — host-команда `kanbanBoardSync/refresh`,
