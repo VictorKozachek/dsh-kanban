@@ -46,6 +46,9 @@ export const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 /** Сколько записей держим. */
 export const IDEMPOTENCY_MAX = 200;
 
+/** Сколько живёт пометка «requestId выполняется» (после сбоя процесса). */
+export const PENDING_TTL_MS = 10 * 60 * 1000;
+
 /** Предел тела запроса (защита от случайного мусора). */
 export const BODY_LIMIT = 256 * 1024;
 
@@ -107,14 +110,58 @@ function readJson(file) {
   }
 }
 
-/** Идемпотентность запроса: найти сохранённый ответ по requestId. */
+/** Оставить только свежие записи (результаты — сутки, пометки «выполняется» — PENDING_TTL). */
+function pruneRequests(current) {
+  const entries = Object.entries(current)
+    .filter(([, value]) => value && typeof value === "object")
+    .sort((left, right) => Number(right[1].ts ?? 0) - Number(left[1].ts ?? 0));
+  const kept = entries
+    .filter(([, value]) => {
+      const age = Date.now() - Number(value.ts ?? 0);
+      return age <= (value.pending === true ? PENDING_TTL_MS : IDEMPOTENCY_TTL_MS);
+    })
+    .slice(0, IDEMPOTENCY_MAX);
+  const next = {};
+  for (const [key, value] of kept) next[key] = value;
+  return next;
+}
+
+/**
+ * Идемпотентность запроса: найти сохранённый ОТВЕТ по requestId.
+ * Пометка «выполняется» (pending) ответом не считается — её отдельно ловит
+ * `idempotentPending`; так параллельный дубль не примет чужой запуск за ответ.
+ */
 export function idempotentResult(root, requestId) {
   if (!requestId) return null;
   const store = readJson(path.join(String(root), ".kanban", API_REQUESTS_FILE));
   const entry = store?.[requestId];
-  if (!entry || typeof entry !== "object") return null;
+  if (!entry || typeof entry !== "object" || entry.pending === true) return null;
   if (Date.now() - Number(entry.ts ?? 0) > IDEMPOTENCY_TTL_MS) return null;
-  return { status: Number(entry.status) || 200, body: entry.body ?? {}, headers: { "Idempotency-Replayed": "1" } };
+  if (!Number.isFinite(Number(entry.status))) return null;
+  return { status: Number(entry.status), body: entry.body ?? {}, headers: { "Idempotency-Replayed": "1" } };
+}
+
+/** Запрос с этим requestId уже выполняется (помечен до запуска скрипта). */
+export function idempotentPending(root, requestId) {
+  if (!requestId) return false;
+  const store = readJson(path.join(String(root), ".kanban", API_REQUESTS_FILE));
+  const entry = store?.[requestId];
+  if (!entry || typeof entry !== "object" || entry.pending !== true) return false;
+  return Date.now() - Number(entry.ts ?? 0) <= PENDING_TTL_MS;
+}
+
+/**
+ * Пометить requestId как выполняющийся ДО запуска скрипта: параллельный дубль
+ * (в этом процессе — через in-flight карту, в другом/после сбоя — через файл)
+ * не запустит скрипт второй раз.
+ */
+export function markIdempotentPending(root, requestId, method = "") {
+  if (!requestId) return;
+  const file = path.join(String(root), ".kanban", API_REQUESTS_FILE);
+  updateJsonObject(file, (current) => {
+    current[requestId] = { ts: Date.now(), method, pending: true };
+    return pruneRequests(current);
+  });
 }
 
 /** Запомнить ответ для requestId (со старыми записями обращаемся как с файлом-картой). */
@@ -123,15 +170,7 @@ export function rememberIdempotent(root, requestId, status, body, method = "") {
   const file = path.join(String(root), ".kanban", API_REQUESTS_FILE);
   updateJsonObject(file, (current) => {
     current[requestId] = { ts: Date.now(), method, status, body };
-    const entries = Object.entries(current)
-      .filter(([, value]) => value && typeof value === "object")
-      .sort((left, right) => Number(right[1].ts ?? 0) - Number(left[1].ts ?? 0));
-    const kept = entries
-      .filter(([, value]) => Date.now() - Number(value.ts ?? 0) <= IDEMPOTENCY_TTL_MS)
-      .slice(0, IDEMPOTENCY_MAX);
-    const next = {};
-    for (const [key, value] of kept) next[key] = value;
-    return next;
+    return pruneRequests(current);
   });
 }
 
@@ -174,6 +213,8 @@ export function createApiServer(options = {}) {
   const runScript = typeof options.runScript === "function" ? options.runScript : runBoardScript;
   const log = typeof options.log === "function" ? options.log : () => {};
   const version = String(options.version ?? "");
+  /** Выполняющиеся сейчас запросы: `доска\0requestId` → Promise их ответа. */
+  const inflight = new Map();
 
   const resolveBoard = (requested) => {
     const boards = boardsOf();
@@ -317,10 +358,31 @@ export function createApiServer(options = {}) {
       if (requestId === "") {
         return json(res, 400, { ok: false, error: "requestId_required", message: "нужен requestId (тело или заголовок Idempotency-Key)" });
       }
+      const flightKey = `${board}\u0000${requestId}`;
+      // Параллельный дубль, пока первый ещё выполняет скрипт: ждём его ответ и
+      // отдаём тот же результат (скрипт не запускается второй раз).
+      if (inflight.has(flightKey)) {
+        const done = await inflight.get(flightKey).catch(() => null);
+        if (done) {
+          log("info", `api: параллельный повтор ${requestId} (${route}) — ждём первый, скрипт не запускаем`);
+          return json(res, done.status, done.body, { "Idempotency-Replayed": "1", "Idempotency-Wait": "1" });
+        }
+      }
       const replay = idempotentResult(board, requestId);
       if (replay) {
         log("info", `api: повтор ${requestId} (${route}) — без выполнения`);
         return json(res, replay.status, replay.body, replay.headers);
+      }
+      // Пометка «выполняется» от другого процесса или от упавшего запуска:
+      // скрипт мог ещё идти — второй раз не запускаем.
+      if (idempotentPending(board, requestId)) {
+        log("warn", `api: ${requestId} (${route}) ещё выполняется — повтор отклонён`);
+        return json(res, 409, {
+          ok: false,
+          error: "request_in_progress",
+          message: "запрос с этим requestId уже выполняется; повторите позже с тем же requestId",
+          requestId,
+        });
       }
       let args;
       let kind = route.slice(1);
@@ -358,27 +420,46 @@ export function createApiServer(options = {}) {
         if (body.noMerge === true) args.push("--no-merge");
         if (body.dryRun === true) args.push("--dry-run");
       }
-      let result;
+      // Захватываем requestId до запуска: параллельный дубль ждёт нашу карту
+      // in-flight (этот процесс) или видит pending-пометку (другой процесс/сбой).
+      let settle;
+      const flight = new Promise((resolve) => {
+        settle = resolve;
+      });
+      inflight.set(flightKey, flight);
+      let done = { status: 500, body: { ok: false, error: "internal" } };
       try {
-        result = await runScript(board, route === "/move" ? "task-move" : "task-commit", args);
-      } catch (error) {
-        result = { ok: false, code: 1, stdout: "", stderr: String(error?.message ?? error) };
+        try {
+          markIdempotentPending(board, requestId, route);
+        } catch {
+          /* хранилище недоступно — всё равно выполняем; дубль поймает in-flight */
+        }
+        let result;
+        try {
+          result = await runScript(board, route === "/move" ? "task-move" : "task-commit", args);
+        } catch (error) {
+          result = { ok: false, code: 1, stdout: "", stderr: String(error?.message ?? error) };
+        }
+        const response = scriptResponse(result, kind);
+        rememberIdempotent(board, requestId, response.status, response.body, route);
+        try {
+          appendEvent(board, {
+            type: "api.request",
+            actor: String(body.actor ?? ""),
+            card: String(body.id ?? "").replace(/^#/, ""),
+            detail: `${route} → ${response.status}`,
+            requestId,
+          });
+        } catch {
+          /* журнал — подсказка */
+        }
+        log(response.status < 400 ? "info" : "warn", `api: ${route} ${JSON.stringify(String(body.id ?? ""))} → ${response.status}`);
+        done = { status: response.status, body: response.body };
+        return json(res, response.status, response.body);
+      } finally {
+        inflight.delete(flightKey);
+        settle(done);
       }
-      const response = scriptResponse(result, kind);
-      rememberIdempotent(board, requestId, response.status, response.body, route);
-      try {
-        appendEvent(board, {
-          type: "api.request",
-          actor: String(body.actor ?? ""),
-          card: String(body.id ?? "").replace(/^#/, ""),
-          detail: `${route} → ${response.status}`,
-          requestId,
-        });
-      } catch {
-        /* журнал — подсказка */
-      }
-      log(response.status < 400 ? "info" : "warn", `api: ${route} ${JSON.stringify(String(body.id ?? ""))} → ${response.status}`);
-      return json(res, response.status, response.body);
     }
 
     return json(res, 404, { ok: false, error: "not_found", message: "неизвестный путь API", routes: ["/health", "/metrics", "/cards", "/events", "/validate", "/move", "/commit"] });

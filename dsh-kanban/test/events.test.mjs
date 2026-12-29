@@ -229,5 +229,39 @@ await check("скрипты пишут card.created/assigned/status_changed/merg
   assert.equal(tracked.stdout.includes(".events"), false, "журнал не должен коммититься");
 });
 
+await check("task-archive: card.archived при реальном снятии; --help журнал не трогает", async () => {
+  const root = makeScriptRepo();
+  fs.writeFileSync(
+    path.join(root, ".kanban", "tasks", "001.md"),
+    '---\nid: "001"\ntitle: Снимаемая\nstatus: dropped\nowner: "sess-a"\n---\n',
+  );
+  const archiveCli = path.join(PROJECT, "bin", "task-archive.mjs");
+  const run = (args) =>
+    spawnSync(process.execPath, [archiveCli, ...args], {
+      cwd: PROJECT,
+      encoding: "utf8",
+      env: { ...process.env, DSH_SESSION_ID: "sess-a" },
+    });
+
+  // --help — только справка, журнал не должен появляться.
+  const help = run(["--root", root, "--help"]);
+  assert.equal(help.status, 0, help.stderr);
+  assert.deepEqual(readEvents(root), [], "--help не должен писать события");
+  assert.equal(fs.existsSync(path.join(root, ".kanban", ".events")), false);
+
+  // Реальное снятие в архив — card.archived с карточкой, причиной и заменой.
+  const archived = run(["001", "--root", root, "--reason", "дубль #002", "--replaced-by", "002", "--no-commit"]);
+  assert.equal(archived.status, 0, `${archived.stderr}\n${archived.stdout}`);
+  const events = readEvents(root);
+  assert.equal(events.length, 1, `события: ${JSON.stringify(events)}`);
+  assert.equal(events[0].type, "card.archived");
+  assert.equal(events[0].card, "001");
+  assert.equal(events[0].reason, "дубль #002");
+  assert.equal(events[0].replacedBy, "002");
+  assert.equal(events[0].actor, "sess-a");
+  assert.equal(events[0].renamedFrom, undefined);
+  assert.equal(fs.existsSync(path.join(root, ".kanban", "archive", "001.md")), true);
+});
+
 console.log(`\nвсего: ${passed} ok, ${failed} провал(ов)`);
 process.exit(failed > 0 ? 1 : 0);

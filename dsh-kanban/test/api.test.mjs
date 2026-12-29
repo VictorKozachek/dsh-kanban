@@ -326,6 +326,73 @@ await check("POST /move: коды скрипта доски → HTTP, без и�
   await api.close();
 });
 
+await check("параллельные POST с одним requestId: скрипт один раз, оба получают один ответ", async () => {
+  const root = makeBoard("parallel");
+  let calls = 0;
+  const api = createApiServer({
+    boards: [root],
+    runScript: async () => {
+      calls += 1;
+      await sleep(120);
+      return { ok: true, code: 0, stdout: "ok", stderr: "" };
+    },
+  });
+  const { port } = await api.listen(0);
+  const base = `http://127.0.0.1:${port}`;
+  const [first, second] = await Promise.all([
+    request(base, "POST", "/move", { id: "001", status: "in-progress", requestId: "same" }),
+    request(base, "POST", "/move", { id: "001", status: "in-progress", requestId: "same" }),
+  ]);
+  assert.equal(first.status, 200, first.text);
+  assert.equal(second.status, 200, second.text);
+  assert.equal(calls, 1, `скрипт должен запуститься один раз, а запустился ${calls}`);
+  assert.deepEqual(first.json, second.json, "оба получают один и тот же ответ");
+  const replayed = [first.headers.get("idempotency-replayed"), second.headers.get("idempotency-replayed")].filter(Boolean);
+  assert.equal(replayed.length, 1, "один ответ — повтор (Idempotency-Replayed), другой — исполнитель");
+
+  // И следующий повтор после завершения — из кэша, без запуска.
+  const third = await request(base, "POST", "/move", { id: "001", status: "in-progress", requestId: "same" });
+  assert.equal(third.status, 200);
+  assert.equal(calls, 1);
+  await api.close();
+});
+
+await check("pending-пометка requestId: чужой/упавший запуск — 409, протухшая — можно", async () => {
+  const root = makeBoard("pending");
+  const calls = [];
+  const api = createApiServer({
+    boards: [root],
+    runScript: async (...args) => {
+      calls.push(args);
+      return { ok: true, code: 0, stdout: "", stderr: "" };
+    },
+  });
+  const { port } = await api.listen(0);
+  const base = `http://127.0.0.1:${port}`;
+  const store = path.join(root, ".kanban", ".api-requests.json");
+
+  // Свежая пометка «выполняется» (другой процесс/упавший запуск).
+  fs.writeFileSync(store, JSON.stringify({ "req-p": { ts: Date.now(), method: "/move", pending: true } }));
+  const busy = await request(base, "POST", "/move", { id: "001", status: "in-progress", requestId: "req-p" });
+  assert.equal(busy.status, 409, busy.text);
+  assert.equal(busy.json.error, "request_in_progress");
+  assert.equal(calls.length, 0, "при чужой пометке скрипт не запускается");
+
+  // Протухшая пометка (сбой был давно) — запрос выполняется и заменяет её ответом.
+  fs.writeFileSync(store, JSON.stringify({ "req-p": { ts: Date.now() - 20 * 60 * 1000, method: "/move", pending: true } }));
+  const ok = await request(base, "POST", "/move", { id: "001", status: "in-progress", requestId: "req-p" });
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(calls.length, 1);
+  const entry = JSON.parse(fs.readFileSync(store, "utf8"))["req-p"];
+  assert.equal(entry.pending, undefined, "после выполнения пометка заменена ответом");
+  assert.equal(entry.status, 200);
+  // Параллельный дубль теперь получает сохранённый ответ, а не 409.
+  const replay = await request(base, "POST", "/move", { id: "001", status: "in-progress", requestId: "req-p" });
+  assert.equal(replay.status, 200);
+  assert.equal(calls.length, 1);
+  await api.close();
+});
+
 await check("POST /commit: аргументы task-commit, идемпотентность; POST /validate", async () => {
   const root = makeBoard("commit");
   const calls = [];
