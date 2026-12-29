@@ -449,5 +449,47 @@ await check("карта ролей совпадает с пресетом сес
   assert.equal(status, 0);
 });
 
+console.log("== doctor: файловая очередь нарядов (#099)");
+
+await check("очередь нарядов видна в doctor: вид, класс, попытки, причина", async () => {
+  const world = makeWorld();
+  fs.writeFileSync(
+    path.join(world.project, ".kanban", ".watcher-pending.json"),
+    JSON.stringify({
+      "001:in-review:2026-10-14T15:00:00Z": {
+        cardId: "001",
+        status: "in-review",
+        kind: "review",
+        sessionId: UUID,
+        text: "наряд",
+        at: "2026-10-14T15:00:00Z",
+        lastAttemptAt: "2026-10-14T15:01:00Z",
+        attempts: 4,
+        lastError: "session/agent-busy: занята",
+        lastStatus: "busy",
+        nextAttemptAt: "2026-10-14T15:02:00Z",
+      },
+    }),
+  );
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "pending");
+  assert.equal(item.level, "warn", JSON.stringify(item));
+  assert.match(item.detail, /1 наряд\(ов\) в файловой очереди/);
+  assert.match(item.detail, /#001/);
+  assert.match(item.detail, /busy/);
+  assert.match(item.detail, /попыток 4/);
+  assert.match(item.detail, /agent-busy/);
+  assert.match(item.fix, /agent-busy/);
+  assert.equal(status, 1);
+});
+
+await check("пустая очередь — ok", async () => {
+  const world = makeWorld();
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "pending");
+  assert.equal(item.level, "ok", JSON.stringify(item));
+  assert.equal(status, 0);
+});
+
 console.log(`\nвсего: ${passed} ok, ${failed} провал(ов)`);
 process.exit(failed > 0 ? 1 : 0);

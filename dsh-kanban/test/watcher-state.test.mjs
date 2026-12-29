@@ -22,6 +22,7 @@ import {
   mergeWatcherState,
   readWatcherState,
   stateTtlMs,
+  updateJsonObject,
 } from "../lib/watcher-state.js";
 
 let passed = 0;
@@ -165,6 +166,50 @@ await check("remove и add в одном вызове: удаление рань
   mergeWatcherState(file, { add: { k1: new Date(NOW).toISOString() } }, { now: NOW, ttlMs: 14 * DAY });
   const keys = mergeWatcherState(file, { remove: ["k1"], add: { k2: new Date(NOW).toISOString() } }, { now: NOW, ttlMs: 14 * DAY }).keys;
   assert.deepEqual(Object.keys(keys).sort(), ["k2"]);
+});
+
+await check("updateJsonObject: две параллельные доставки не теряют записи друг друга", async () => {
+  const file = tempFile(".watcher-pending.json");
+  // Обе «доставки» прочитали один и тот же файл, но каждая применяет своё
+  // изменение к свежему содержимому.
+  updateJsonObject(file, (current) => {
+    current.k1 = { cardId: "001" };
+    return current;
+  });
+  updateJsonObject(file, (current) => {
+    current.k2 = { cardId: "002" };
+    return current;
+  });
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, "utf8"))).sort(), ["k1", "k2"]);
+});
+
+await check("updateJsonObject: удаление, пустое обновление и битый файл", async () => {
+  const file = tempFile(".watcher-pending.json");
+  updateJsonObject(file, (current) => {
+    current.k1 = 1;
+    current.k2 = 2;
+    return current;
+  });
+  updateJsonObject(file, (current) => {
+    delete current.k1;
+    return current;
+  });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { k2: 2 });
+
+  // Ничего не изменилось — файл не переписывается.
+  const before = fs.readFileSync(file, "utf8");
+  const unchanged = updateJsonObject(file, (current) => current);
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+  assert.deepEqual(unchanged, { k2: 2 });
+
+  // Битый/отсутствующий файл — начинаем с пустого объекта.
+  fs.writeFileSync(file, "{ битый");
+  const fresh = updateJsonObject(file, (current) => {
+    current.k3 = 3;
+    return current;
+  });
+  assert.deepEqual(fresh, { k3: 3 });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { k3: 3 });
 });
 
 console.log(`\nвсего: ${passed} ok, ${failed} провал(ов)`);

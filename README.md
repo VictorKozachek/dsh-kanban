@@ -271,6 +271,12 @@ mode described in [KANBAN.md](KANBAN.md).
   or resurrect removed ones. `.kanban/.watcher-roles.json` is checked against the sessions'
   presets: a mismatch shows up as a warning in the log, diagnostics, `bin/doctor.sh` and on the
   board itself.
+- **Delivery:** notices go through `sessionController.prompt` in `queue` mode. `agent-busy`
+  is not a failure: the notice is retried with exponential backoff, then kept in the file queue
+  `.kanban/.watcher-pending.json` and retried by a queue tick (`deliveryRetries`,
+  `deliveryBackoffMs`, `deliveryBackoffMaxMs`, `deliveryRetryTickMs`); permanent errors drop it.
+  The queue is visible in diagnostics, on the board ("Предупреждения"/"Warnings") and in
+  `bin/doctor.sh` (kind, attempts, reason, next attempt).
 - **Artifact clones are not boards or cards**: `.build`, `target`, `.review-*`, `.dsh`, `.cache`,
   `node_modules`, `.git` (and `worktrees` for board discovery) are skipped by the watcher, the
   board readers and `bin/board-children.sh`; `ignore` in the plugin row or `.kanban/board.json`

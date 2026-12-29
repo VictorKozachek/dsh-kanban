@@ -489,7 +489,23 @@ const pendingFile = path.join(project, ".kanban", ".watcher-pending.json");
 const pending = exists(pendingFile) ? readJson(pendingFile) : null;
 const pendingCount = pending && typeof pending === "object" ? Object.keys(pending).length : 0;
 if (pendingCount === 0) add("ok", "pending", "недоставленных нарядов нет");
-else add("warn", "pending", `${pendingCount} наряд(ов) ждут доставки`, "смотрите причины в событиях диагностики");
+else {
+  // Файловая очередь нарядов (#099): видно, что ждёт, почему и сколько попыток.
+  const entries = Object.entries(pending).filter(([, item]) => item && typeof item === "object");
+  const details = entries
+    .slice(0, 5)
+    .map(([key, item]) => {
+      const card = item?.cardId ?? key;
+      const kind = item?.lastStatus || "failed";
+      const attempts = item?.attempts ?? 0;
+      const error = String(item?.lastError ?? "").slice(0, 70);
+      const next = item?.nextAttemptAt ? `, повтор ${String(item.nextAttemptAt).slice(11, 19)}Z` : "";
+      return `#${card} (${kind}, попыток ${attempts}${error ? `, ${error}` : ""}${next})`;
+    })
+    .join("; ");
+  const more = entries.length > 5 ? `; ещё ${entries.length - 5}` : "";
+  add("warn", "pending", `${pendingCount} наряд(ов) в файловой очереди: ${details}${more}`, "agent-busy и временные ошибки сторож повторяет сам; причина видна в очереди и диагностике");
+}
 
 /* --- Отчёт ------------------------------------------------------------------ */
 const summary = {

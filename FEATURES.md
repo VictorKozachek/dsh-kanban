@@ -61,8 +61,14 @@ against one board without chatting with each other.
     ("replenish from backlog").
 - **Delivery reliability:** deduplication by card version
   (`id:status:updated`) plus a state file; undelivered notices are remembered in
-  `.watcher-pending.json` and retried on profile start; the startup pass
-  announces whatever is already waiting for a role or an assignment.
+  `.watcher-pending.json` (the file queue) and retried on profile start and by a
+  queue tick. `session/agent-busy` is not a failure: the notice is retried with
+  exponential backoff (`deliveryRetries`, `deliveryBackoffMs`,
+  `deliveryBackoffMaxMs`, `deliveryRetryTickMs`), and permanent errors drop the
+  notice. The queue is visible in diagnostics (`prompt-busy`, `deliver-retry`,
+  `delivery-queued`, `queue-tick`, `queue-stale`), in the board warnings line and
+  in `bin/doctor.sh`. The startup pass announces whatever is already waiting for
+  a role or an assignment.
 - **Roles are discovered automatically** from the `agent-preset/selected`
   event and stored per board in `.kanban/.watcher-roles.json` (survives
   restarts); `roles` in the plugin row is a manual override. A role does not

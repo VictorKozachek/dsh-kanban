@@ -271,6 +271,12 @@ bin/node.sh bin/host-shutdown-check.mjs  # реальный graceful shutdown Ho
   теряют ключи и не воскрешают снятые. Карта ролей (`.kanban/.watcher-roles.json`) сверяется с
   пресетами сессий: расхождение видно предупреждением в логе, диагностике, `bin/doctor.sh` и
   на самой доске.
+- **Доставка:** наряды идут через `sessionController.prompt` в режиме `queue`. `agent-busy` —
+  не сбой: наряд повторяется с экспоненциальным backoff, затем остаётся в файловой очереди
+  `.kanban/.watcher-pending.json` и повторяется тиком очереди (`deliveryRetries`,
+  `deliveryBackoffMs`, `deliveryBackoffMaxMs`, `deliveryRetryTickMs`); permanent-ошибки снимают
+  наряд. Очередь видна в диагностике, на доске («Предупреждения») и в `bin/doctor.sh` (вид,
+  попытки, причина, время следующей).
 - **Артефактные клоны — не доски и не карточки**: `.build`, `target`, `.review-*`, `.dsh`,
   `.cache`, `node_modules`, `.git` (а для поиска досок ещё `worktrees`) пропускаются сторожем,
   читателями доски и `bin/board-children.sh`; список расширяется `ignore` в строке плагина

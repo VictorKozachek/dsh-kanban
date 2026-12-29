@@ -57,6 +57,32 @@ function timestampOf(value) {
 }
 
 /**
+ * Атомарно обновить произвольный json-объект (файловая очередь нарядов и
+ * подобные карты): читаем СВЕЖИЙ файл, даём `updater` его изменить и пишем
+ * обратно, только если объект изменился. Нужно, чтобы две параллельные доставки
+ * не теряли записи друг друга: каждая применяет своё изменение к свежему файлу,
+ * а не к снимку в памяти.
+ *
+ * @param file - путь к json-объекту.
+ * @param updater - `(current) => current`; мутирует и возвращает объект.
+ * @returns объект после обновления.
+ */
+export function updateJsonObject(file, updater) {
+  let current = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(String(file), "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) current = parsed;
+  } catch {
+    current = {};
+  }
+  const before = JSON.stringify(current);
+  const next = updater({ ...current });
+  const result = next && typeof next === "object" && !Array.isArray(next) ? next : current;
+  if (JSON.stringify(result) !== before) atomicWriteJson(file, result);
+  return result;
+}
+
+/**
  * Прочитать состояние и привести к текущей форме.
  *
  * Понимает и старый плоский формат `{ "ключ": "2026-10-13T…" }`, и новый

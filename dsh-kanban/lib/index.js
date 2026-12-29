@@ -51,6 +51,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { deliveryKey, isNewer, planNotices, snapshotCards, statusOptionsFromBoard } from "./watcher-core.js";
 import {
+  ASSIGNMENT_KIND,
   DEFAULT_MIN_TODO,
   REFILL_KEY,
   parseMinTodo,
@@ -70,7 +71,14 @@ import { registerRolePresets } from "./presets.js";
 import { isIgnoredPath, isSessionId, pickBoardRoot } from "./watcher-core.js";
 import { discoverBoards, isArtifactName } from "./board-ignore.js";
 import { ROLES, checkRoleMapByMap, defaultHome, effectiveRoleMap, roleMismatchLines, roleOfPreset } from "./watcher-roles.js";
-import { atomicWriteJson, mergeWatcherState, readWatcherState, stateTtlMs } from "./watcher-state.js";
+import {
+  classifyPromptError,
+  deliveryReason,
+  deliverySettings,
+  nextAttemptIso,
+  retryDelayMs,
+} from "./delivery-retry.js";
+import { atomicWriteJson, mergeWatcherState, readWatcherState, stateTtlMs, updateJsonObject } from "./watcher-state.js";
 import { resumeInterruptedSessions, resumeSettings } from "./resume.js";
 import { runStaleWatchdog, staleSettings } from "./stale.js";
 import { syncOnce, syncSettings } from "./sync.js";
@@ -616,6 +624,10 @@ export function apply(ctx, config = {}) {
     const watchers = [];
     /** Актуальные таймеры (стартовые обходы доски, debounce): снимаются на dispose. */
     const timers = new Set();
+    /** Ожидания backoff между повторами: по dispose будим, чтобы цикл доставки завершился. */
+    const retryWaits = new Set();
+    /** Функции тика файловой очереди по доскам (заполняются при обходе досок). */
+    const retryBoards = [];
     /** Таймер самопроверки канала. */
     let channelProbe = null;
     /** Регистрация службы канала: снимаем её сами, не надеясь на порядок unload. */
@@ -668,6 +680,14 @@ let childrenRegistration = null;
       watchers.length = 0;
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
+      for (const finish of retryWaits) {
+        try {
+          finish();
+        } catch {
+          /* ожидание уже завершено */
+        }
+      }
+      retryWaits.clear();
       if (channelProbe !== null) {
         clearTimeout(channelProbe);
         channelProbe = null;
@@ -768,7 +788,28 @@ let childrenRegistration = null;
             // (`worktrees/NNN`), а карта ролей лежит в корне доски. Резолвим тем же
             // boardRootOf, что и сторож.
             const root = boardRootOf(cwd) ?? cwd;
-            return roleMismatchLines(roleCheckFor(root));
+            const lines = roleMismatchLines(roleCheckFor(root));
+            // Файловая очередь нарядов (#099) — видимый статус доставки на доске:
+            // сколько нарядов ждёт, почему и сколько попыток.
+            const queued = Object.values(loadState(path.join(String(root), ".kanban", PENDING_FILE))).filter(
+              (item) => item && typeof item === "object",
+            );
+            if (queued.length > 0) {
+              const kinds = {};
+              for (const item of queued) {
+                const kind = String(item.lastStatus || "failed");
+                kinds[kind] = (kinds[kind] ?? 0) + 1;
+              }
+              const summary = Object.entries(kinds)
+                .map(([kind, count]) => `${kind}: ${count}`)
+                .join(", ");
+              const sample = queued
+                .slice(0, 2)
+                .map((item) => `#${item.cardId ?? "?"} (попыток ${item.attempts ?? 1}${item.lastError ? `, ${String(item.lastError).slice(0, 60)}` : ""})`)
+                .join("; ");
+              lines.push(`файловая очередь нарядов: ${queued.length} (${summary}); ${sample}`);
+            }
+            return lines;
           } catch {
             return [];
           }
@@ -968,6 +1009,8 @@ let childrenRegistration = null;
     // TTL ключей состояния сторожа (`.watcher-state.json`): старые ключи не копятся
     // вечно. Дни — из `stateTtlDays`, по умолчанию 14.
     const stateTtl = stateTtlMs(config);
+    // Политика доставки: agent-busy — не fail, ретраи с backoff, файловая очередь.
+    const deliveryPolicy = deliverySettings(config);
     // Ленивая сверка карт ролей запускается после старта (не в apply).
     const roleAuditDelayMs = Number.isFinite(config?.roleAuditDelayMs) && config.roleAuditDelayMs >= 0 ? Number(config.roleAuditDelayMs) : 2000;
     const debounceMs = Number.isFinite(config?.debounceMs) ? Number(config.debounceMs) : DEBOUNCE_MS;
@@ -977,6 +1020,26 @@ let childrenRegistration = null;
     const cwdTimeoutMs = Number.isFinite(config?.cwdTimeoutMs) && config.cwdTimeoutMs > 0 ? Number(config.cwdTimeoutMs) : CWD_TIMEOUT_MS;
     /** Один семафор на весь плагин: лимит держится по всем доскам сразу. */
     const deliveryGate = createDeliveryGate(deliveryConcurrency);
+
+    /** Пауза backoff: обычный таймер, но по dispose будится и цикл доставки выходит. */
+    const waitForRetry = (ms) => new Promise((resolve) => {
+      if (disposed) {
+        resolve();
+        return;
+      }
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        retryWaits.delete(finish);
+        clearTimeout(timer);
+        timers.delete(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, Math.max(0, ms));
+      timers.add(timer);
+      retryWaits.add(finish);
+    });
 
     // Самопроверка канала — после стартовой паузы, когда gateway уже смонтирован
     // (синхронная проба в apply давала ложный «не объявил»). Таймер снимается в
@@ -1038,7 +1101,7 @@ let childrenRegistration = null;
     };
 
     const deliver = async (item) => {
-      if (disposed) return { ok: false, permanent: false };
+      if (disposed) return { ok: false, permanent: false, kind: "disposed" };
       const service = ctx.sessionController;
       if (!service || typeof service.prompt !== "function") {
         log(ctx, "warn", "нет сервиса sessionController — наряд не отправлен");
@@ -1068,29 +1131,40 @@ let childrenRegistration = null;
           ),
           timeout,
         ]);
-        if (disposed) return { ok: false, permanent: false };
+        if (disposed) return { ok: false, permanent: false, kind: "disposed" };
         log(ctx, "info", `наряд по #${item.cardId} (${item.kind}) → ${item.sessionId}`);
-        return { ok: true, permanent: false };
+        return { ok: true, permanent: false, kind: "ok" };
       } catch (error) {
         if (controller.signal.aborted && !disposed) {
           // Не смерть плагина, а наш собственный таймаут: наряд в pending,
           // повтор после следующего старта/события (issue #3).
           diagEvent({ step: "deliver-timeout", card: item.cardId ?? null, session: item.sessionId ?? null, timeoutMs: deliverTimeoutMs });
           log(ctx, "warn", `наряд по #${item.cardId} не доставлен за ${deliverTimeoutMs} мс: ${item.sessionId}`);
-          return { ok: false, permanent: false, error: `timeout ${deliverTimeoutMs} ms` };
+          return { ok: false, permanent: false, kind: "timeout", error: `timeout ${deliverTimeoutMs} ms` };
         }
         if (controller.signal.aborted || disposed) {
           log(ctx, "info", `наряд по #${item.cardId} (${item.kind}) отменён: плагин выгружается`);
-          return { ok: false, permanent: false, error: "disposed" };
+          return { ok: false, permanent: false, kind: "disposed", error: "disposed" };
         }
-        // Сессия-получатель может быть недоступна навсегда (удалена, архивная,
-        // принадлежит subagent-роутингу): повторять такой наряд бессмысленно,
-        // иначе он навсегда оседает в `.watcher-pending.json` (issue #2).
-        const text = `${error?.code ?? ""} ${error?.message ?? error}`;
-        const permanent = /subagent|session\/not-found|not found|agent-preset\/locked/i.test(text);
-        diagEvent({ step: "prompt-failed", permanent, card: item.cardId ?? null, session: item.sessionId ?? null, error: String(error?.stack ?? error?.message ?? error) });
-        log(ctx, "warn", `наряд по #${item.cardId} не доставлен (${item.sessionId}): ${error?.message ?? error}`);
-        return { ok: false, permanent, error: String(error?.message ?? error) };
+        // Ошибки делим по смыслу (#099): `agent-busy` — штатно занятая сессия
+        // (не сбой, ждём и повторяем), `permanent` — получатель недоступен
+        // навсегда (удалён, subagent-роутинг, залоченный пресет), `failed` —
+        // прочая ошибка (повторяем с backoff, затем файловая очередь).
+        const classified = classifyPromptError(error);
+        diagEvent({
+          step: classified.busy ? "prompt-busy" : "prompt-failed",
+          permanent: classified.permanent,
+          kind: classified.kind,
+          card: item.cardId ?? null,
+          session: item.sessionId ?? null,
+          error: String(error?.stack ?? error?.message ?? error),
+        });
+        if (classified.busy) {
+          log(ctx, "info", `сессия ${item.sessionId} занята (agent-busy) — наряд по #${item.cardId} повторим позже`);
+        } else if (!classified.permanent) {
+          log(ctx, "warn", `наряд по #${item.cardId} не доставлен (${item.sessionId}): ${error?.message ?? error}`);
+        }
+        return { ok: false, permanent: classified.permanent, busy: classified.busy, kind: classified.kind, error: String(error?.message ?? error) };
       } finally {
         clearTimeout(timer);
         controllers.delete(controller);
@@ -1122,37 +1196,83 @@ let childrenRegistration = null;
       // Состояние: версия + TTL + ключи (старый плоский формат читается как есть).
       let state = readWatcherState(stateFile, { ttlMs: stateTtl }).keys;
       const pendingFile = path.join(String(board), ".kanban", PENDING_FILE);
-      const pending = loadState(pendingFile);
+      // Файловая очередь нарядов (#099): fallback, когда prompt не прошёл.
+      let pending = loadState(pendingFile);
       // Налярд мог дойти позже, уже после неудачной попытки: такой след не нужен.
-      for (const key of Object.keys(pending)) {
-        if (state[key]) delete pending[key];
+      const deliveredKeys = Object.keys(pending).filter((key) => state[key]);
+      if (deliveredKeys.length > 0) {
+        pending = updateJsonObject(pendingFile, (current) => {
+          for (const key of deliveredKeys) delete current[key];
+          return current;
+        });
       }
       // Ключи, наряды по которым уже в полёте: файл состояния пишется только после
       // успешной доставки, поэтому без этого набора два обхода (стартовый и по
       // появлению роли, или стартовый и повтор недоставленного) успевают запланировать
       // один и тот же наряд дважды.
       const inFlight = new Set();
-      /** Запомнить недostавленный наряд: повторим на старте/следующем событии. */
-      const rememberPending = (key, item, reason = "") => {
-        const previous = pending[key];
-        pending[key] = {
-          cardId: item.cardId,
-          status: item.status,
-          sessionId: item.sessionId,
-          text: item.text,
-          // Рабочее дерево — часть текста наряда, поэтому едет вместе с ним.
-          worktree: item.worktree ?? "",
-          at: previous?.at ?? new Date().toISOString(),
-          lastAttemptAt: new Date().toISOString(),
-          attempts: Number(previous?.attempts ?? 0) + 1,
-          lastError: reason || previous?.lastError || "",
-        };
-        saveState(pendingFile, pending);
+      /** Снять наряд из файловой очереди (по свежему файлу, не по снимку в памяти). */
+      const dropPending = (...keys) => {
+        pending = updateJsonObject(pendingFile, (current) => {
+          for (const key of keys) delete current[key];
+          return current;
+        });
+        return pending;
       };
-      const deliverOnce = (key, item) => {
+      /**
+       * Положить недоставленный наряд в файловую очередь: причина, класс ошибки,
+       * число попыток и время следующей. Видно в файле, doctor'е, диагностике и
+       * на доске (строка предупреждений).
+       */
+      const rememberPending = (key, item, result = {}) => {
+        const nowIso = new Date().toISOString();
+        pending = updateJsonObject(pendingFile, (current) => {
+          const previous = current[key] ?? {};
+          current[key] = {
+            cardId: item.cardId,
+            status: item.status,
+            kind: item.kind ?? previous.kind ?? "",
+            sessionId: item.sessionId,
+            text: item.text,
+            // Рабочее дерево — часть текста наряда, поэтому едет вместе с ним.
+            worktree: item.worktree ?? "",
+            at: previous.at ?? nowIso,
+            lastAttemptAt: nowIso,
+            attempts: Number(previous.attempts ?? 0) + 1,
+            lastError: result.error || previous.lastError || "",
+            lastStatus: result.kind || previous.lastStatus || "failed",
+            nextAttemptAt: result.nextAttemptAt || "",
+          };
+          return current;
+        });
+      };
+      /** Наряд в очереди ещё актуален: карточка на месте, в том же статусе/версии. */
+      const retryStillCurrent = (key, item) => {
+        // Наряд о недоборе — про состояние доски, а не про карточку: его живёт
+        // или снимает announceRefill, сверять тут нечего.
+        if (!item.cardId) return true;
+        try {
+          const snapshot = readSnapshot(root);
+          if (snapshot === null) return true;
+          const card = snapshot.get(item.cardId);
+          if (!card || card.status !== item.status) return false;
+          if (item.kind === ASSIGNMENT_KIND) {
+            return String(card.owner ?? "") === String(item.sessionId ?? "");
+          }
+          return key === deliveryKey(card, item.status);
+        } catch {
+          return true;
+        }
+      };
+      const deliverOnce = (key, item, options = {}) => {
         if (disposed) return;
         if (state[key] || inFlight.has(key)) return;
-        diagEvent({ board: root, step: "deliver-once", key, card: item.cardId ?? null, session: item.sessionId ?? null });
+        // Файловый тик не дёргает наряд раньше назначенного времени повтора.
+        if (options.fromQueue) {
+          const due = Date.parse(item?.nextAttemptAt ?? "");
+          if (Number.isFinite(due) && due > Date.now()) return;
+        }
+        diagEvent({ board: root, step: "deliver-once", key, card: item.cardId ?? null, session: item.sessionId ?? null, queue: options.fromQueue === true });
         inFlight.add(key);
         void (async () => {
           await deliveryGate.acquire();
@@ -1185,36 +1305,78 @@ let childrenRegistration = null;
               log(ctx, "warn", `наряд по #${item.cardId} пропущен: сессия ${item.sessionId} вне доски ${root}`);
               return;
             }
-            const result = await deliver(item).catch(() => ({ ok: false, permanent: false }));
-            const accepted = result.ok === true;
-            // По dispose состояние на диске не трогаем: стартовый обход следующего
-            // запуска объявит всё, что ещё ждёт роль, — потерять наряд нечего.
-            if (disposed) return;
-            diagEvent({ board: root, step: accepted ? "delivered" : "deliver-failed", permanent: result.permanent === true, key, card: item.cardId ?? null, session: item.sessionId ?? null });
-            if (!accepted && result.permanent === true) {
-              // Получатель недоступен навсегда: не копим pending, но и не молчим.
-              diagEvent({ board: root, step: "deliver-permanent-failed", key, card: item.cardId ?? null, session: item.sessionId ?? null });
-              if (pending[key]) {
-                delete pending[key];
-                saveState(pendingFile, pending);
+            // Из файловой очереди повторяем только живой наряд: карточка могла
+            // уехать дальше, пока наряд ждал в очереди.
+            if (options.fromQueue && !retryStillCurrent(key, item)) {
+              diagEvent({ board: root, step: "queue-stale", key, card: item.cardId ?? null, session: item.sessionId ?? null, status: item.status ?? null });
+              dropPending(key);
+              return;
+            }
+            const maxAttempts = 1 + deliveryPolicy.retries;
+            let attempt = 0;
+            for (;;) {
+              attempt += 1;
+              const result = await deliver(item).catch((error) => ({
+                ok: false,
+                permanent: false,
+                busy: false,
+                kind: "failed",
+                error: String(error?.message ?? error),
+              }));
+              // По dispose состояние на диске не трогаем: стартовый обход следующего
+              // запуска объявит всё, что ещё ждёт роль, — потерять наряд нечего.
+              if (disposed) return;
+              // Выгрузка посреди цикла — не ошибка доставки, просто выходим.
+              if (result.kind === "disposed") return;
+              if (result.ok === true) {
+                // Merge со свежим файлом: ключи, добавленные другим обходом, не теряются,
+                // а снятый ключ не возвращается из устаревшего снимка в памяти.
+                state = mergeWatcherState(stateFile, { add: { [key]: new Date().toISOString() } }, { ttlMs: stateTtl }).keys;
+                // Доставка по доске — повод сверить её карту ролей (отчёт агрегируется).
+                reportRoleMismatches(root);
+                dropPending(key);
+                diagEvent({ board: root, step: "delivered", key, attempts: attempt, fromQueue: options.fromQueue === true, card: item.cardId ?? null, session: item.sessionId ?? null });
+                return;
               }
-              return;
-            }
-            if (!accepted) {
-              // Наряд не дошёл — запоминаем причину и пробуем ещё раз при
-              // следующем старте/событии; после нескольких попыток это видно
-              // в pending (attempts/lastError), а не молчит (issue #5).
-              rememberPending(key, item, result.error || "delivery failed");
-              return;
-            }
-            // Merge со свежим файлом: ключи, добавленные другим обходом, не теряются,
-            // а снятый ключ не возвращается из устаревшего снимка в памяти.
-            state = mergeWatcherState(stateFile, { add: { [key]: new Date().toISOString() } }, { ttlMs: stateTtl }).keys;
-            // Доставка по доске — повод сверить её карту ролей (отчёт агрегируется).
-            reportRoleMismatches(root);
-            if (pending[key]) {
-              delete pending[key];
-              saveState(pendingFile, pending);
+              if (result.permanent === true) {
+                // Получатель недоступен навсегда: не копим очередь, но и не молчим.
+                diagEvent({ board: root, step: "deliver-permanent-failed", key, kind: result.kind ?? null, card: item.cardId ?? null, session: item.sessionId ?? null, error: result.error ?? "" });
+                log(ctx, "warn", `наряд по #${item.cardId} снят: ${deliveryReason(result.kind, result.error ?? "получатель недоступен")}`);
+                dropPending(key);
+                return;
+              }
+              // agent-busy и временные ошибки: наряд — в файловую очередь с причиной
+              // и временем следующей попытки; очередь видна пользователю.
+              const delayMs = retryDelayMs(attempt, deliveryPolicy);
+              const nextAttemptAt = nextAttemptIso(delayMs);
+              rememberPending(key, item, { error: result.error ?? "", kind: result.kind ?? "failed", nextAttemptAt });
+              diagEvent({
+                board: root,
+                step: "deliver-failed",
+                permanent: false,
+                kind: result.kind ?? "failed",
+                busy: result.busy === true,
+                attempt,
+                key,
+                card: item.cardId ?? null,
+                session: item.sessionId ?? null,
+                error: result.error ?? "",
+              });
+              if (attempt >= maxAttempts) {
+                // Ретраи внутри доставки исчерпаны — наряд остаётся в файловой
+                // очереди до следующего тика/старта. Это не потеря и не эскалация.
+                diagEvent({ board: root, step: "delivery-queued", key, kind: result.kind ?? "failed", busy: result.busy === true, attempts: attempt, nextInMs: delayMs, nextAttemptAt, card: item.cardId ?? null, session: item.sessionId ?? null });
+                log(ctx, "warn", `наряд по #${item.cardId} в файловой очереди (${deliveryReason(result.kind, result.error ?? "ошибка")}), попыток ${attempt}, повтор через ${Math.round(delayMs / 1000)} с`);
+                return;
+              }
+              diagEvent({ board: root, step: "deliver-retry", key, kind: result.kind ?? "failed", busy: result.busy === true, attempt, nextInMs: delayMs, nextAttemptAt, card: item.cardId ?? null, session: item.sessionId ?? null });
+              await waitForRetry(delayMs);
+              if (disposed) return;
+              if (!retryStillCurrent(key, item)) {
+                diagEvent({ board: root, step: "deliver-retry-stale", key, card: item.cardId ?? null, session: item.sessionId ?? null });
+                dropPending(key);
+                return;
+              }
             }
           } finally {
             inFlight.delete(key);
@@ -1222,6 +1384,29 @@ let childrenRegistration = null;
           }
         })();
       };
+
+      // Файловая очередь: тик повторяет наряды, чей nextAttemptAt наступил.
+      // Один тик на плагин (ниже), здесь — функция для конкретной доски.
+      const retryPendingQueue = () => {
+        if (disposed) return;
+        let current;
+        try {
+          current = loadState(pendingFile);
+        } catch {
+          return;
+        }
+        let due = 0;
+        for (const [key, item] of Object.entries(current)) {
+          if (!item || typeof item !== "object") continue;
+          if (!isSessionId(item.sessionId)) continue;
+          const at = Date.parse(item.nextAttemptAt ?? "");
+          if (Number.isFinite(at) && at > Date.now()) continue;
+          due += 1;
+          deliverOnce(key, item, { fromQueue: true });
+        }
+        if (due > 0) diagEvent({ board: root, step: "queue-tick", due, pending: Object.keys(current).length });
+      };
+      retryBoards.push(retryPendingQueue);
 
       /**
        * Сигнал о недоборе `todo`: один наряд на недобор, а не на каждый тик доски.
@@ -1251,8 +1436,7 @@ let childrenRegistration = null;
         if (pending[REFILL_KEY]) {
           // Недоставленный сигнал того же недобора: недобора больше нет — повторять
           // нечего.
-          delete pending[REFILL_KEY];
-          saveState(pendingFile, pending);
+          dropPending(REFILL_KEY);
         }
       };
 
@@ -1313,8 +1497,7 @@ let childrenRegistration = null;
           if (pending[key] !== item) continue;
           const exists = await sessionExists(item.sessionId);
           if (exists === false) {
-            delete pending[key];
-            saveState(pendingFile, pending);
+            dropPending(key);
             diagEvent({ board: root, step: "pending-dropped-dead-session", key, session: item.sessionId });
             log(ctx, "warn", `pending по #${item.cardId} снят: сессия ${item.sessionId} больше не существует`);
           }
@@ -1332,8 +1515,7 @@ let childrenRegistration = null;
           if (!isSessionId(item.sessionId)) {
             diagEvent({ board: root, step: "pending-dropped-invalid-owner", key, session: item.sessionId ?? null });
             log(ctx, "warn", `pending по #${item.cardId} снят: владелец «${item.sessionId ?? ""}» не id сессии`);
-            delete pending[key];
-            saveState(pendingFile, pending);
+            dropPending(key);
             continue;
           }
           const card = previous.get(item.cardId);
@@ -1341,8 +1523,7 @@ let childrenRegistration = null;
           // Такой наряд отправлять нечего — молча снимаем, иначе он висел бы в
           // файле и повторялся при каждом старте.
           if (!card || card.status !== item.status) {
-            delete pending[key];
-            saveState(pendingFile, pending);
+            dropPending(key);
             continue;
           }
           deliverOnce(key, item);
@@ -1419,6 +1600,23 @@ let childrenRegistration = null;
         }
       };
       syncWatch();
+    }
+
+    // Файловая очередь нарядов (#099): периодический тик по всем доскам. Наряд,
+    // оставшийся в pending после ретраев (agent-busy/временная ошибка),
+    // повторяется, когда наступит его nextAttemptAt, — без перезапуска профиля.
+    if (retryBoards.length > 0 && !disposed) {
+      const queueTimer = setInterval(() => {
+        if (disposed) return;
+        for (const retry of retryBoards) {
+          try {
+            retry();
+          } catch (error) {
+            diagEvent({ step: "queue-tick-failed", error: String(error?.message ?? error) });
+          }
+        }
+      }, deliveryPolicy.retryTickMs);
+      timers.add(queueTimer);
     }
 
     // Роль сессии узнаём сами: DSH объявляет выбор пресета глобальным событием
