@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { sessionCwdFromContext } from "./card-actions.js";
 import { parseCard, parseStatus, statusOptionsFromBoard } from "./watcher-core.js";
+import { isArtifactName } from "./board-ignore.js";
 import { markRemoteMethod } from "./card-actions.js";
 
 export const SERVICE_KEY = "kanbanBoard";
@@ -127,6 +128,7 @@ class BoardService {
       let names = [];
       try { names = fs.readdirSync(root); } catch { continue; }
       for (const name of names) {
+        if (isArtifactName(name)) continue;
         const file = path.join(root, name, ".kanban", "tasks", `${name}.md`);
         const parsed = parseFile(file);
         if (!parsed) continue;

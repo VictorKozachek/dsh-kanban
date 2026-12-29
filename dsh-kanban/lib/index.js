@@ -68,6 +68,7 @@ import { registerBoardService } from "./board-service.js";
 import { registerBoardSyncService } from "./board-sync-service.js";
 import { registerRolePresets } from "./presets.js";
 import { isIgnoredPath, isSessionId, pickBoardRoot } from "./watcher-core.js";
+import { discoverBoards, isArtifactName } from "./board-ignore.js";
 import { resumeInterruptedSessions, resumeSettings } from "./resume.js";
 import { runStaleWatchdog, staleSettings } from "./stale.js";
 import { syncOnce, syncSettings } from "./sync.js";
@@ -284,62 +285,6 @@ function mainTasksDir(root) {
  *   файл, который в этом источнике считается живой карточкой задачи (пусто —
  *   читать все).
  */
-/** Каталоги, которые обход `roots` не трогает: там доска не живёт. */
-const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "build", "templates", "target", "worktrees", ".worktrees"]);
-
-/**
- * Найти все доски под корнем: каталоги, где есть `.kanban/tasks`.
- *
- * @param root - корень обхода из `config.roots`.
- * @param maxDepth - глубина обхода (компонент обычно на 2–4 уровня ниже корня).
- * @returns Абсолютные пути каталогов с досками.
- */
-function discoverBoards(root, maxDepth = 6, ignore = []) {
-  const found = [];
-  /**
-   * Git-worktree задачи — не самостоятельная доска: `tmp/qa/wt-*`, `tmp/review/*`
-   * и подобные каталоги наследуют карточки своего компонента и давали лавину
-   * «чужих» досок и пропущенных нарядов (issue #3). У worktree `.git` — файл.
-   */
-  const isGitWorktree = (dir) => {
-    try {
-      const meta = path.join(dir, ".git");
-      if (!fs.statSync(meta).isFile()) return false;
-      return /gitdir:\s*.*worktrees\//i.test(fs.readFileSync(meta, "utf8"));
-    } catch {
-      return false;
-    }
-  };
-  const walk = (dir, depth) => {
-    if (depth > maxDepth) return;
-    if (isIgnoredPath(dir, ignore)) return;
-    if (isGitWorktree(dir)) return;
-    try {
-      if (fs.statSync(path.join(dir, ".kanban", "tasks")).isDirectory()) {
-        found.push(dir);
-        // Не останавливаемся: у корня проекта тоже есть доска, а компоненты
-        // лежат ниже и каждому нужен свой сторож.
-      }
-    } catch {
-      /* нет доски — просто идём глубже */
-    }
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      if (entry.name.startsWith(".")) continue;
-      if (IGNORED_DIRS.has(entry.name)) continue;
-      walk(path.join(dir, entry.name), depth + 1);
-    }
-  };
-  walk(path.resolve(root), 0);
-  return found;
-}
-
 function boardSources(root) {
   const sources = [{ dir: mainTasksDir(root), worktree: null, cardFile: "" }];
   for (const trees of WORKTREES_DIRS) {
@@ -350,6 +295,8 @@ function boardSources(root) {
       continue; // деревьев этого вида нет — обычное дело
     }
     for (const name of names) {
+      // Артефактный каталог в `worktrees/` (клон, `.review-*`) — не дерево задачи.
+      if (isArtifactName(name)) continue;
       const dir = path.join(root, trees, name, ".kanban", "tasks");
       try {
         if (!fs.statSync(dir).isDirectory()) continue;

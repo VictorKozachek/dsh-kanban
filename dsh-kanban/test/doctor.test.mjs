@@ -386,5 +386,37 @@ await check("архив не в git — отдельное предупрежд�
   assert.equal(status, 1);
 });
 
+console.log("== doctor: игнор артефактов и дубли карточек (#097, ТЗ §5.6)");
+
+await check("клон доски в .build не считается карточками и не даёт duplicate_card", async () => {
+  const world = makeWorld();
+  const tasks = path.join(world.project, ".kanban", "tasks");
+  // Клон доски в артефактном каталоге — те же id, но это не карточки доски.
+  const clone = path.join(world.project, ".build", "review", ".kanban", "tasks");
+  fs.mkdirSync(clone, { recursive: true });
+  fs.copyFileSync(path.join(tasks, "001.md"), path.join(clone, "001.md"));
+  const reviewClone = path.join(world.project, ".review-42", ".kanban", "tasks");
+  fs.mkdirSync(reviewClone, { recursive: true });
+  fs.copyFileSync(path.join(tasks, "001.md"), path.join(reviewClone, "001.md"));
+  const dup = runDoctor(world).report.checks.find((entry) => entry.name === "дубли");
+  assert.equal(dup.level, "ok", JSON.stringify(dup));
+  assert.match(dup.detail, /проверено 1/);
+});
+
+await check("два файла с одним id в .kanban/tasks — duplicate_card", async () => {
+  const world = makeWorld();
+  fs.writeFileSync(
+    path.join(world.project, ".kanban", "tasks", "001-copy.md"),
+    ['---', 'id: "001"', 'title: Копия', 'status: todo', '---', ""].join("\n"),
+  );
+  const { status, report } = runDoctor(world);
+  const dup = report.checks.find((entry) => entry.name === "дубли");
+  assert.equal(dup.level, "fail", JSON.stringify(dup));
+  assert.match(dup.detail, /duplicate_card/);
+  assert.match(dup.detail, /001-copy\.md/);
+  assert.match(dup.detail, /001\.md/);
+  assert.equal(status, 2);
+});
+
 console.log(`\nвсего: ${passed} ok, ${failed} провал(ов)`);
 process.exit(failed > 0 ? 1 : 0);

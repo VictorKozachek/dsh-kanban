@@ -1590,6 +1590,14 @@ children_mkboard "$children/tree/worktrees/001"
 children_mkboard "$children/tree/node_modules/pkg"
 children_mkboard "$children/tree/.git/hooks"
 children_mkboard "$children/tree/.idea/workspace"
+# Артефактные клоны (ТЗ §5.6, #097): досками не считаются.
+children_mkboard "$children/tree/target/out"
+children_mkboard "$children/tree/build/out"
+children_mkboard "$children/tree/templates/board"
+children_mkboard "$children/tree/.build/review"
+children_mkboard "$children/tree/.review-42"
+children_mkboard "$children/tree/.dsh/store"
+children_mkboard "$children/tree/.cache/boards"
 children_mkboard "$children/outside"
 # Физический путь: скрипт нормализует доски через pwd -P, а на macOS /var —
 # симлинк на /private/var, и логический путь не совпал бы сам с собой.
@@ -1629,11 +1637,23 @@ sys.exit(0 if data.get('version') == 1 and [b['title'] for b in data['boards']] 
 else
   fail "заголовки: $(children_titles "$children_default" 2>&1 | tr '\n' ' ')"
 fi
-if children_paths "$children_default" | grep -qE '(^|/)(worktrees|node_modules|\.git|\.idea)(/|$)'; then
+if children_paths "$children_default" | grep -qE '(^|/)(worktrees|node_modules|\.git|\.idea|target|build|templates|\.build|\.review-42|\.dsh|\.cache)(/|$)'; then
   fail "в манифест попали служебные каталоги"
 else
-  pass "worktrees, node_modules и скрытые каталоги пропущены"
+  pass "worktrees, node_modules, target/build/templates, .build/.review-*/.dsh/.cache и скрытые каталоги пропущены"
 fi
+
+# Список конфигурируемый: ignore из .kanban/board.json корня обхода.
+printf '{"ignore": ["other"]}\n' > "$children/tree/.kanban/board.json"
+children_ignored="$children/ignored.json"
+if "$children_script" --root "$children/tree" --print >"$children_ignored" 2>/dev/null &&
+   ! children_paths "$children_ignored" | grep -qx "other" &&
+   children_paths "$children_ignored" | grep -qx "a"; then
+  pass "ignore из board.json исключает каталог (other), остальные доски на месте"
+else
+  fail "ignore из board.json: $(children_paths "$children_ignored" 2>&1 | tr '\n' ' ')"
+fi
+rm -f "$children/tree/.kanban/board.json"
 if [[ -e "$children/tree/.kanban/children.json" ]]; then
   fail "--print не должен писать файл в --root"
 else

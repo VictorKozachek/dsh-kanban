@@ -43,6 +43,7 @@ import path from "node:path";
 
 import { markRemoteMethod, sessionCwdFromContext } from "./card-actions.js";
 import { COLUMN_IDS, isNewer, snapshotCards, statusOptionsFromBoard } from "./watcher-core.js";
+import { isArtifactName } from "./board-ignore.js";
 
 /** Ключ контекста и namespace Remote-службы: endpoint — `<namespace>/<method>`. */
 export const SERVICE_KEY = "kanbanChildren";
@@ -270,6 +271,8 @@ export function readBoardCards(boardRoot) {
       continue; // деревьев этого вида нет — обычное дело
     }
     for (const name of names.sort()) {
+      // Артефактный каталог в `worktrees/` — не дерево задачи (клон/`.review-*`).
+      if (isArtifactName(name)) continue;
       const dir = path.join(boardRoot, trees, name, ".kanban", "tasks");
       try {
         if (!fs.statSync(dir).isDirectory()) continue;

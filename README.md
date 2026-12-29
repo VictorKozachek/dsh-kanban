@@ -266,6 +266,11 @@ mode described in [KANBAN.md](KANBAN.md).
 - **Cards are never deleted**: a dropped card moves to `.kanban/archive/<id>.md` with the reason
   (`bin/task-archive.sh <id> --reason "…" [--replaced-by N]`), stays in git history, and
   `bin/doctor.sh` fails if a card that existed in `HEAD` disappears without an archive record.
+- **Artifact clones are not boards or cards**: `.build`, `target`, `.review-*`, `.dsh`, `.cache`,
+  `node_modules`, `.git` (and `worktrees` for board discovery) are skipped by the watcher, the
+  board readers and `bin/board-children.sh`; `ignore` in the plugin row or `.kanban/board.json`
+  extends the list. Two card files with the same id are a `duplicate_card` error in
+  `bin/doctor.sh` (copies in worktrees/artifacts are not duplicates).
 - The **details panel** (click a card) shows the description, token breakdown, role/owner, the
   linked spec and all role comments.
 - **You move cards with the mouse only between `backlog` and `todo`** — by drag and drop or

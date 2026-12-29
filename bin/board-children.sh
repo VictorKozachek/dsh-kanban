@@ -146,20 +146,50 @@ fi
 
 # --- обход дерева -----------------------------------------------------------
 
-# Каталоги, которые обход не трогает. Скрытые (`.git`, `.idea`, `.worktrees`)
-# отсекаются отдельным правилом: `*` их и так не раскрывает, но `--board` может
-# привести в такой каталог.
+# Единый список игнора (ТЗ §5.6, #097) — тот же, что в dsh-kanban/lib/board-ignore.js:
+# артефактные клоны (`.build`, `target`, `.review-*`, `.dsh`, `.cache`,
+# `node_modules`, `.git`), рабочие деревья (`worktrees`, `.worktrees`) и прочие
+# служебные каталоги досками не считаются. Скрытые отсекаются правилом `.*`:
+# `*` их и так не раскрывает, но `--board` может привести в такой каталог.
+# Плюс список конфигурируемый: `ignore` в `.kanban/board.json` корня обхода.
+extra_ignore=()
+if [[ -f "$ROOT_DIR/.kanban/board.json" ]]; then
+  extra_patterns="$(python3 - "$ROOT_DIR/.kanban/board.json" <<'PY'
+import json
+import sys
+
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    raise SystemExit(0)
+for item in (data.get("ignore", []) if isinstance(data, dict) else []):
+    if isinstance(item, str) and item.strip():
+        print(item.strip())
+PY
+)"
+  while IFS= read -r pattern; do
+    [[ -n "$pattern" ]] && extra_ignore+=("$pattern")
+  done <<< "$extra_patterns"
+fi
+
 skip_dir() {
-  case "$1" in
-    .* | node_modules | worktrees) return 0 ;;
+  local name="$1" rel="$2" pattern
+  case "$name" in
+    .* | node_modules | worktrees | .worktrees | target | dist | build | templates) return 0 ;;
   esac
+  for pattern in ${extra_ignore[@]+"${extra_ignore[@]}"}; do
+    # Шаблон по имени каталога (`tmp`, `.review-*`) или по пути от корня
+    # (`tmp/qa`, `vendor/**`). `*` в `case` покрывает и вложенные сегменты.
+    case "$name" in $pattern) return 0 ;; esac
+    case "$rel" in $pattern) return 0 ;; esac
+  done
   return 1
 }
 
 boards=()
 
 walk() {
-  local dir="$1" level="$2" entry name
+  local dir="$1" level="$2" entry name rel
   if [[ -d "$dir/.kanban/tasks" ]]; then
     boards+=("$dir")
   fi
@@ -167,7 +197,8 @@ walk() {
   for entry in "$dir"/*; do
     [[ -d "$entry" ]] || continue
     name="${entry##*/}"
-    skip_dir "$name" && continue
+    rel="${entry#"$ROOT_DIR"/}"
+    skip_dir "$name" "$rel" && continue
     walk "$entry" $((level + 1))
   done
   return 0

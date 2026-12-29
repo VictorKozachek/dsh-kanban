@@ -27,6 +27,9 @@ echo "== BOARD.md: внешний kanban_sync, снапшот и дифф"
 echo "== архив карточек (dropped → .kanban/archive, валидатор удаления)"
 "$NODE" "$ROOT/dsh-kanban/test/archive.test.mjs"
 
+echo "== игнор артефактов и дубли карточек (discoverBoards, duplicate_card)"
+"$NODE" "$ROOT/dsh-kanban/test/board-ignore.test.mjs"
+
 echo "== рендер доски (регистрация в контексте, колонки, карточки)"
 "$NODE" "$ROOT/dsh-kanban/test/render.test.mjs"
 "$NODE" "$ROOT/dsh-kanban/test/watcher.test.mjs"

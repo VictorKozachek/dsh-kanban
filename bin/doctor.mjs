@@ -29,6 +29,7 @@ import {
   snapshotWritable,
 } from "../dsh-kanban/lib/board-md.js";
 import { validateArchive } from "../dsh-kanban/lib/archive.js";
+import { findDuplicateCards, isArtifactName } from "../dsh-kanban/lib/board-ignore.js";
 
 const args = process.argv.slice(2);
 const asJson = args.includes("--json");
@@ -142,6 +143,7 @@ if (exists(tasksDir)) {
 const doctorWorktrees = path.join(project, "worktrees");
 try {
   for (const name of fs.readdirSync(doctorWorktrees)) {
+    if (isArtifactName(name)) continue;
     const file = path.join(doctorWorktrees, name, ".kanban", "tasks", `${name}.md`);
     if (!exists(file)) continue;
     checkStatus(`worktrees/${name}/`, fs.readFileSync(file, "utf8"));
@@ -264,6 +266,24 @@ if (unknownStatuses.length > 0) {
       `архивные записи не в git: ${report.untracked.map((id) => `#${id}`).join(", ")}`,
       "закоммитьте .kanban/archive/, иначе истории не останется",
     );
+  }
+}
+
+/* --- 2e. Дубли карточек: duplicate_card (ТЗ §5.6) ------------------------- */
+// Один id у двух файлов в `.kanban/tasks` — ошибка: непонятно, какая карточка
+// живая. Копии в рабочих деревьях и артефактных клонах дублями не считаются
+// (это эхо ветки и мусор), поэтому проверяется только каталог карточек доски.
+{
+  const duplicates = findDuplicateCards(project);
+  if (duplicates.duplicates.length > 0) {
+    add(
+      "fail",
+      "дубли",
+      `duplicate_card: ${duplicates.duplicates.map((item) => `#${item.id} (${item.files.join(", ")})`).join("; ")}`,
+      'у двух карточек один id — переименуйте лишнюю (сменить id) или снимите её в архив: bin/task-move.sh <id> dropped --note "..."',
+    );
+  } else {
+    add("ok", "дубли", `дублей карточек нет (проверено ${duplicates.checked})`);
   }
 }
 

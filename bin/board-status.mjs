@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { isNewer, snapshotCards, statusOptionsFromBoard } from "../dsh-kanban/lib/watcher-core.js";
+import { isArtifactName } from "../dsh-kanban/lib/board-ignore.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const project = path.resolve(here, "..");
@@ -87,6 +88,7 @@ for (const [id, card] of snapshotCards(readDir(tasksDir), statusOptions)) cards.
 const worktreesDir = path.join(target, "worktrees");
 if (fs.existsSync(worktreesDir)) {
   for (const name of fs.readdirSync(worktreesDir)) {
+    if (isArtifactName(name)) continue;
     const file = path.join(worktreesDir, name, ".kanban", "tasks", `${name}.md`);
     if (!fs.existsSync(file)) continue;
     const [entry] = snapshotCards([[`${name}.md`, fs.readFileSync(file, "utf8")]], statusOptions).values();

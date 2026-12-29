@@ -88,6 +88,8 @@ copy_file "$ROOT/dsh-kanban/lib/watcher-core.js" "$TARGET/dsh-kanban/lib/watcher
 # BOARD.md (#100) и архив карточек (#096): логика — в lib/, её берут bin/ и doctor.
 copy_file "$ROOT/dsh-kanban/lib/board-md.js" "$TARGET/dsh-kanban/lib/board-md.js"
 copy_file "$ROOT/dsh-kanban/lib/archive.js" "$TARGET/dsh-kanban/lib/archive.js"
+# Игнор артефактов и дубли карточек (#097): его берут bin/board-status.mjs и doctor.
+copy_file "$ROOT/dsh-kanban/lib/board-ignore.js" "$TARGET/dsh-kanban/lib/board-ignore.js"
 for skill in write-tests review-compat checkin checkout; do
   copy_file "$ROOT/.agents/skills/$skill/SKILL.md" "$TARGET/.agents/skills/$skill/SKILL.md"
 done

@@ -396,6 +396,25 @@ window.__ModuleLoader__.load({
       return paths;
     }
 
+    /**
+     * Артефактные каталоги (ТЗ §5.6, #097) — те же, что в host-половине
+     * (`lib/board-ignore.js`): клон, `target`, `.review-*`, `.cache` и прочее
+     * не являются рабочим деревом задачи, даже если внутри есть `.kanban/tasks`.
+     */
+    const ARTIFACT_SEGMENTS = [".build", "target", ".review-*", ".dsh", ".cache", "node_modules", ".git"];
+
+    /** Имя каталога совпадает с артефактным шаблоном (`*` — любые символы). */
+    function isArtifactName(raw) {
+      const name = String(raw || "");
+      return ARTIFACT_SEGMENTS.some((pattern) => {
+        const source = pattern
+          .split("*")
+          .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+          .join("[^/]*");
+        return new RegExp("^" + source + "$").test(name);
+      });
+    }
+
     /** Обход одного каталога рабочих деревьев. */
     async function collectWorktreeCards(remote, sessionId, signal, worktreesDir, paths) {
       let listing;
@@ -410,6 +429,8 @@ window.__ModuleLoader__.load({
       );
       await mapLimit(entries, 4, async (entry) => {
         const name = String(entry.name || "");
+        // Артефактный каталог в worktrees/ (клон, .review-*) — не дерево задачи.
+        if (isArtifactName(name)) return;
         const dir = worktreesDir + "/" + name;
         let tasks;
         try {
@@ -2147,6 +2168,7 @@ window.__ModuleLoader__.load({
       createCardMover,
       createBoardSyncer,
       BOARD_SYNC_NAMESPACE,
+      isArtifactName,
       CARD_ACTIONS,
       CARD_DROPS,
       CardDetails,
