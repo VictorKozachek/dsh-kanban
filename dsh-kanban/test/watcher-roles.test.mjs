@@ -82,6 +82,26 @@ function appendBulkFrame(home, uuid, bytes = 700_000) {
   return frame.length;
 }
 
+/** Лог из отдельных кадров: заголовок, шум, события выбора пресета. */
+function writeFramesLog(home, uuid, frames) {
+  const file = path.join(home, "sessions", "project", `session-${uuid}`, "session.v4.jsonl.zstd");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const parts = frames.map((lines) => zlib.zstdCompressSync(Buffer.from(lines.map((line) => JSON.stringify(line)).join("\n") + "\n")));
+  fs.writeFileSync(file, Buffer.concat(parts));
+  return file;
+}
+function headerLine(preset) {
+  const header = { type: "session", version: 4, cwd: "/tmp" };
+  if (preset !== null) header.agentPreset = preset;
+  return header;
+}
+function presetLine(agentPreset) {
+  return { type: "agent-preset/selected", seq: 1, time: 1, data: { agentPreset } };
+}
+function noiseLine(index, bytes = 1500) {
+  return { type: "assistant/message", seq: index, time: index, data: { text: crypto.randomBytes(bytes).toString("base64") } };
+}
+
 function makeBoard(roles = {}) {
   const board = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-"));
   fs.mkdirSync(path.join(board, ".kanban", "tasks"), { recursive: true });
@@ -296,6 +316,78 @@ await check("событие в хвосте большого лога важне
   const board = makeBoard({ reviewer: A });
   const result = checkRoleMap({ boardRoot: board, home });
   assert.equal(result.ok, true, "последнее событие (хвост) должно победить");
+});
+
+await check("событие в середине лога (ни голова, ни хвост): пресет из события, а не header", async () => {
+  resetPresetCache();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
+  const frames = [[headerLine("standard")]];
+  for (let index = 0; index < 100; index += 1) frames.push([noiseLine(index)]);
+  frames.push([presetLine("worker")]);
+  for (let index = 0; index < 200; index += 1) frames.push([noiseLine(index)]);
+  const file = writeFramesLog(home, A, frames);
+  const size = fs.statSync(file).size;
+  assert.equal(size > 128 * 1024 + 256 * 1024, true, `фикстура ${size} байт: событие должно быть и вне пробы головы, и вне хвоста`);
+
+  // Точный ответ по умолчанию — из события в середине, а не header «standard».
+  assert.equal(presetOfLog(file), "worker", "событие в середине лога должно победить заголовок");
+  const stats = presetCacheStats();
+  assert.ok(stats.deep >= 1, "для неточной оценки нужен полный проход по кадрам");
+  // Кеш: повторный вызов не читает лог заново.
+  const before = presetCacheStats().reads;
+  assert.equal(presetOfLog(file), "worker");
+  assert.equal(presetCacheStats().reads, before, "повторный вызов в пределах кеша не читает лог");
+
+  // Сверка: роль worker совпадает, роль reviewer — расхождение именно с worker.
+  const board = makeBoard({ worker: A });
+  const ok = checkRoleMap({ boardRoot: board, home });
+  assert.equal(ok.ok, true, "ложное расхождение из-за header: " + JSON.stringify(ok.mismatches));
+  const other = makeBoard({ reviewer: A });
+  const mismatch = checkRoleMap({ boardRoot: other, home });
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.mismatches[0].preset, "worker", "в расхождении — пресет из события, не header");
+});
+
+await check("полный проход — только для кандидата на расхождение; совпавшая оценка лог не дочитывает", async () => {
+  resetPresetCache();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
+  const frames = [[headerLine("worker")]];
+  for (let index = 0; index < 300; index += 1) frames.push([noiseLine(index)]);
+  const file = writeFramesLog(home, A, frames);
+  const size = fs.statSync(file).size;
+  assert.equal(size > 128 * 1024 + 256 * 1024, true, "фикстура должна быть больше головы и хвоста");
+
+  const board = makeBoard({ worker: A });
+  assert.equal(checkRoleMap({ boardRoot: board, home }).ok, true);
+  assert.deepEqual(presetCacheStats().deep, 0, "совпавшая оценка не должна запускать полный проход");
+  assert.equal(presetCacheStats().bytesRead <= 128 * 1024 + 256 * 1024, true, "лог не читается целиком");
+
+  // Тот же лог в роли reviewer: оценка «worker» не совпала → полный проход для точности.
+  const other = makeBoard({ reviewer: A });
+  const mismatch = checkRoleMap({ boardRoot: other, home });
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.mismatches[0].preset, "worker");
+  assert.equal(presetCacheStats().deep, 1, "кандидат на расхождение проверяется полным проходом");
+});
+
+await check("после полного прохода дописанный хвост дочитывается, а лог не перечитывается", async () => {
+  resetPresetCache();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
+  const frames = [[headerLine("standard")]];
+  for (let index = 0; index < 100; index += 1) frames.push([noiseLine(index)]);
+  frames.push([presetLine("worker")]);
+  for (let index = 0; index < 200; index += 1) frames.push([noiseLine(index)]);
+  const file = writeFramesLog(home, A, frames);
+  assert.equal(presetOfLog(file), "worker");
+  const before = presetCacheStats();
+
+  // Живой лог дописали: событие смены пресета в новом кадре.
+  const frame = zlib.zstdCompressSync(Buffer.from(JSON.stringify(presetLine("reviewer")) + "\n"));
+  fs.appendFileSync(file, frame);
+  assert.equal(presetOfLog(file), "reviewer", "новое событие в хвосте должно обновить пресет");
+  const after = presetCacheStats();
+  assert.equal(after.bytesRead - before.bytesRead, frame.length, "при дописывании читается только новый кадр");
+  assert.equal(after.deep, before.deep, "новое событие в хвосте не требует полного прохода");
 });
 
 console.log(`\nвсего: ${passed} ok, ${failed} провал(ов)`);
