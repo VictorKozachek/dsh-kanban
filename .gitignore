@@ -26,3 +26,6 @@ hub/target/
 hub/*.sqlite
 hub/*.sqlite-*
 .kanban/autostart.json
+.kanban/.events/
+.kanban/.metrics.json
+.kanban/.api-requests.json
