@@ -262,11 +262,12 @@ await check("кеш пресетов: изменившийся лог (mtime/р�
   assert.equal(after.mismatches[0].preset, "reviewer");
 });
 
-await check("большой лог: читаются только голова и хвост, а не весь файл", async () => {
+await check("большой лог: точный пресет один раз полным проходом, дальше кеш", async () => {
   resetPresetCache();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
   writeSessionLog(home, A, { preset: "standard", events: ["worker"] });
-  // Надуваем лог мегабайтами: событие выбора пресета осталось в первых кадрах.
+  // Надуваем лог мегабайтами: событие выбора пресета осталось в первых кадрах,
+  // но точный ответ без полного прохода не получается (событие не в хвосте).
   for (let index = 0; index < 3; index += 1) appendBulkFrame(home, A, 700_000);
   const file = path.join(home, "sessions", "project", `session-${A}`, "session.v4.jsonl.zstd");
   const size = fs.statSync(file).size;
@@ -276,12 +277,15 @@ await check("большой лог: читаются только голова �
   const result = checkRoleMap({ boardRoot: board, home });
   assert.equal(result.ok, true, "пресет из первого кадра должен найтись");
   const stats = presetCacheStats();
-  assert.equal(stats.reads, 1);
-  assert.equal(stats.bytesRead < size, true, `прочитано ${stats.bytesRead} из ${size} байт — весь лог читать нельзя`);
-  assert.equal(stats.bytesRead <= 1024 * 1024 + 256 * 1024, true, "читается голова + хвост, не больше");
+  assert.equal(stats.deep, 1, "неточная оценка требует полного прохода");
+  assert.equal(stats.bytesRead > size, true, "полный проход читает лог целиком");
+
+  // Кеш: повторная сверка лог не читает.
+  assert.equal(checkRoleMap({ boardRoot: board, home }).ok, true);
+  assert.equal(presetCacheStats().reads, stats.reads, "повторная сверка не читает лог");
 });
 
-await check("кеш пресетов: изменившийся живой лог перечитывается по голове и хвосту, а не целиком", async () => {
+await check("кеш пресетов: изменившийся живой лог дочитывается по хвосту, а не целиком", async () => {
   resetPresetCache();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
   writeSessionLog(home, A, { preset: "standard", events: ["worker"] });
@@ -299,9 +303,9 @@ await check("кеш пресетов: изменившийся живой лог
   assert.equal(after.ok, false);
   assert.equal(after.mismatches[0].preset, "reviewer");
   const second = presetCacheStats();
-  assert.equal(second.reads, 2, "хвост должен быть прочитан");
+  assert.equal(second.reads, first.reads + 1, "дописанный хвост должен быть прочитан один раз");
   const delta = second.bytesRead - first.bytesRead;
-  assert.equal(delta <= 128 * 1024 + 256 * 1024, true, `прочитано ${delta} байт — изменившийся лог читается по голове и хвосту`);
+  assert.equal(delta <= 128 * 1024 + 256 * 1024, true, `прочитано ${delta} байт — изменившийся лог дочитывается по хвосту`);
   assert.equal(delta < sizeAfter, true);
   assert.equal(sizeAfter > sizeBefore, true);
 });
@@ -348,26 +352,35 @@ await check("событие в середине лога (ни голова, н�
   assert.equal(mismatch.mismatches[0].preset, "worker", "в расхождении — пресет из события, не header");
 });
 
-await check("полный проход — только для кандидата на расхождение; совпавшая оценка лог не дочитывает", async () => {
+await check("смена пресета в середине лога ловится, даже если оценка из головы совпадает с ролью", async () => {
   resetPresetCache();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
-  const frames = [[headerLine("worker")]];
-  for (let index = 0; index < 300; index += 1) frames.push([noiseLine(index)]);
+  // Заголовок standard → событие worker (в голове) → шум → событие reviewer
+  // (в середине, вне головы 128 КБ и хвоста 256 КБ) → шум.
+  const frames = [[headerLine("standard")], [presetLine("worker")]];
+  for (let index = 0; index < 200; index += 1) frames.push([noiseLine(index)]);
+  frames.push([presetLine("reviewer")]);
+  for (let index = 0; index < 400; index += 1) frames.push([noiseLine(index)]);
+  // В одном кадре с заголовком не обязательно: как в реальных логах, worker —
+  // отдельный кадр в голове.
   const file = writeFramesLog(home, A, frames);
   const size = fs.statSync(file).size;
-  assert.equal(size > 128 * 1024 + 256 * 1024, true, "фикстура должна быть больше головы и хвоста");
+  assert.equal(size > 128 * 1024 + 256 * 1024, true, `фикстура ${size} байт`);
 
+  // Точный ответ видит последнее событие (reviewer), а не оценку из головы (worker).
+  assert.equal(presetOfLog(file), "reviewer");
+
+  // Оценка из головы совпала бы с ролью worker — раньше это давало false negative.
+  // Теперь сверка идёт по точному пресету: сессия в роли worker — расхождение.
   const board = makeBoard({ worker: A });
-  assert.equal(checkRoleMap({ boardRoot: board, home }).ok, true);
-  assert.deepEqual(presetCacheStats().deep, 0, "совпавшая оценка не должна запускать полный проход");
-  assert.equal(presetCacheStats().bytesRead <= 128 * 1024 + 256 * 1024, true, "лог не читается целиком");
+  const result = checkRoleMap({ boardRoot: board, home });
+  assert.equal(result.ok, false, "смена пресета в середине лога должна ловиться");
+  assert.equal(result.mismatches[0].preset, "reviewer");
+  assert.equal(result.mismatches[0].actual, "reviewer");
+  assert.equal(result.mismatches[0].role, "worker");
 
-  // Тот же лог в роли reviewer: оценка «worker» не совпала → полный проход для точности.
-  const other = makeBoard({ reviewer: A });
-  const mismatch = checkRoleMap({ boardRoot: other, home });
-  assert.equal(mismatch.ok, false);
-  assert.equal(mismatch.mismatches[0].preset, "worker");
-  assert.equal(presetCacheStats().deep, 1, "кандидат на расхождение проверяется полным проходом");
+  // А в роли reviewer — совпадает.
+  assert.equal(checkRoleMap({ boardRoot: makeBoard({ reviewer: A }), home }).ok, true);
 });
 
 await check("после полного прохода дописанный хвост дочитывается, а лог не перечитывается", async () => {
