@@ -23,4 +23,29 @@ assert.match(result.value.cards.find((card) => card.id === "001").description, /
 assert.equal(result.value.cards.find((card) => card.id === "001").comments.length, 1);
 assert.equal(result.value.cards.find((card) => card.id === "002").key, "002.md");
 assert.equal(result.value.cards.find((card) => card.id === "002").source, "worktree");
+// Предупреждения карты ролей (#098) приходят в ответе доски: их рисует GUI.
+{
+  let withWarnings = null;
+  const warnCtx = { provide: (_key, value) => { withWarnings = value; return () => {}; } };
+  registerBoardService(warnCtx, {
+    resolveSessionCwd: async () => board,
+    roleWarnings: (root) => ["роль worker: сессия session-abc имеет пресет «reviewer»", `root=${root}`],
+  });
+  const warned = await withWarnings.read({ sessionId: "session-x" });
+  assert.equal(warned.ok, true);
+  assert.equal(warned.value.warnings.length, 2, "предупреждения должны дойти до доски");
+  assert.match(warned.value.warnings[0], /роль worker/);
+  assert.equal(warned.value.warnings[1], `root=${board}`, "хук получает корень доски");
+
+  // Без хука/с ошибкой хука доска всё равно читается, предупреждений просто нет.
+  let plain = null;
+  registerBoardService({ provide: (_key, value) => { plain = value; return () => {}; } }, { resolveSessionCwd: async () => board });
+  assert.deepEqual((await plain.read({ sessionId: "session-x" })).value.warnings, []);
+  let broken = null;
+  registerBoardService({ provide: (_key, value) => { broken = value; return () => {}; } }, {
+    resolveSessionCwd: async () => board,
+    roleWarnings: () => { throw new Error("сломался"); },
+  });
+  assert.deepEqual((await broken.read({ sessionId: "session-x" })).value.warnings, [], "ошибка хука не ломает чтение доски");
+}
 console.log("board-service.test.mjs: все проверки прошли");

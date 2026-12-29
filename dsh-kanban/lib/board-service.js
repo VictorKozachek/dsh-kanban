@@ -143,7 +143,15 @@ class BoardService {
       }
     }
     const cards = [...byId.values()].sort((a, b) => String(a.id).localeCompare(String(b.id), "ru"));
-    return { ok: true, value: { cards, problems, truncated: false } };
+    // Предупреждения, которые видит пользователь на доске: сейчас это расхождение
+    // карты ролей с пресетами сессий (ТЗ §5.4, #098).
+    let warnings = [];
+    try {
+      if (typeof this.options.roleWarnings === "function") warnings = this.options.roleWarnings(cwd) || [];
+    } catch {
+      warnings = [];
+    }
+    return { ok: true, value: { cards, problems, warnings, truncated: false } };
   }
 }
 

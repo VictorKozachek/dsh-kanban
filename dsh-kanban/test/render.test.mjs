@@ -273,7 +273,7 @@ async function render(component, props, passes = 8) {
   return tree;
 }
 
-async function renderBoard(remote) {
+async function renderBoard(remote, overrides = {}) {
   const { ctx, captured } = makeContext(remote);
   plugin.apply(ctx);
   const body = captured.bodies["dsh-kanban"];
@@ -282,7 +282,8 @@ async function renderBoard(remote) {
     sessionId: "session-1",
     t: ctx.locale.bind("kanban"),
     useSessions: (selector) => selector({ byId: { "session-1": { cwd: "/home/user/projects/demo-workspace" } } }),
-    loadBoard: (signal) => plugin.__internals.createLoader(remote)("session-1", signal)
+    loadBoard: (signal) => plugin.__internals.createLoader(remote)("session-1", signal),
+    ...overrides
   };
   const tree = await render(body, props);
   return { captured, tree, text: collectText(tree).join(" | "), body, props };
@@ -988,5 +989,25 @@ assert.ok(
   collectText(afterOfflineSync).join(" | ").includes("канал BOARD недоступен"),
   "без канала кнопка должна объяснить, что он недоступен"
 );
+
+// ── предупреждение о карте ролей (#098) на экране доски ─────────────────────
+// Расхождение карты ролей с пресетами приходит из batch-службы в `warnings`:
+// доска обязана показать его строкой, а не промолчать.
+const warningsBoard = await renderBoard(makeRemote(), {
+  loadBoard: async () => ({
+    ok: true,
+    value: {
+      cards: [],
+      problems: [],
+      warnings: ["роль worker: сессия session-abc имеет пресет «reviewer»"],
+      truncated: false
+    }
+  })
+});
+const warningsNote = findNode(warningsBoard.tree, (node) => node.props["data-kanban-warnings"] === "1");
+assert.ok(warningsNote, "предупреждения карты ролей не отрисованы");
+const warningsText = collectText(warningsNote).join(" ");
+assert.ok(warningsText.includes("роль worker"), "в строке должно быть расхождение карты ролей");
+assert.ok(warningsText.includes("reviewer"), "в строке должен быть фактический пресет");
 
 console.log("render.test.mjs: все проверки прошли");

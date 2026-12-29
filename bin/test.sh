@@ -30,6 +30,11 @@ echo "== архив карточек (dropped → .kanban/archive, валида�
 echo "== игнор артефактов и дубли карточек (discoverBoards, duplicate_card)"
 "$NODE" "$ROOT/dsh-kanban/test/board-ignore.test.mjs"
 
+echo "== состояние сторожа (версия, TTL, атомарный merge) и карта ролей из пресетов"
+"$NODE" "$ROOT/dsh-kanban/test/watcher-state.test.mjs"
+"$NODE" "$ROOT/dsh-kanban/test/watcher-roles.test.mjs"
+"$NODE" "$ROOT/dsh-kanban/test/watcher-roles-live.test.mjs"
+
 echo "== рендер доски (регистрация в контексте, колонки, карточки)"
 "$NODE" "$ROOT/dsh-kanban/test/render.test.mjs"
 "$NODE" "$ROOT/dsh-kanban/test/watcher.test.mjs"

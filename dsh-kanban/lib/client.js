@@ -1142,7 +1142,7 @@ window.__ModuleLoader__.load({
             })
           : undefined;
 
-      const [state, setState] = React.useState({ phase: "loading", cards: [], problems: [], truncated: false, error: "" });
+      const [state, setState] = React.useState({ phase: "loading", cards: [], problems: [], warnings: [], truncated: false, error: "" });
       // Какая карточка открыта в панели деталей (ключ — имя файла).
       const [selectedKey, setSelectedKey] = React.useState(null);
       // Перенос карточки: что показываем баннером, какая карточка в полёте и
@@ -1200,10 +1200,13 @@ window.__ModuleLoader__.load({
             phase: ok ? "ready" : "error",
             cards: value.cards || [],
             problems: value.problems || [],
+            // Предупреждения (расхождение карты ролей с пресетами) приходят только
+            // из batch-службы; файловый загрузчик их не даёт — пустой список.
+            warnings: value.warnings || [],
             truncated: value.truncated === true,
             error: ok ? "" : describeError(result ? result.error : null)
           };
-          const fingerprint = JSON.stringify([next.error, next.problems, next.truncated, next.cards.map((card) => [card.id, card.status, card.owner, card.updated, card.title])]);
+          const fingerprint = JSON.stringify([next.error, next.problems, next.warnings, next.truncated, next.cards.map((card) => [card.id, card.status, card.owner, card.updated, card.title])]);
           if (fingerprint === signature.current) return;
           signature.current = fingerprint;
           setState((previous) => (ok ? next : Object.assign({}, previous, { phase: previous.cards.length ? "ready" : "error", error: next.error })));
@@ -1370,6 +1373,8 @@ window.__ModuleLoader__.load({
       );
       if (state.error) body.push(h("div", { key: "error", style: styles.banner }, t("error") + ": " + state.error));
       if (state.problems.length) body.push(h("div", { key: "problems", style: styles.note }, t("problems") + ": " + state.problems.join("; ")));
+      // Карта ролей разошлась с пресетами сессий (#098): видно на экране доски.
+      if (state.warnings.length) body.push(h("div", { key: "warnings", style: styles.note, "data-kanban-warnings": "1" }, t("warnings") + ": " + state.warnings.join("; ")));
       if (state.truncated) body.push(h("div", { key: "truncated", style: styles.note }, t("truncated")));
       // Закрытый словарь: карточка с неизвестным статусом не встаёт молча в
       // очередную колонку — она видна отдельной ошибкой с подсказкой.
@@ -1955,6 +1960,7 @@ window.__ModuleLoader__.load({
       refresh: "Обновить сейчас",
       error: "Ошибка чтения доски",
       problems: "Часть карточек не прочитана",
+      warnings: "Предупреждения",
       truncated: "Список файлов обрезан (слишком много карточек)",
       unknownStatus: "Неизвестный статус карточки",
       unknownStatusFix: "допустимо: backlog, todo, in-progress, in-review, testing, ready, merged, blocked, dropped",
@@ -2022,6 +2028,7 @@ window.__ModuleLoader__.load({
       refresh: "Refresh now",
       error: "Board read failed",
       problems: "Some cards could not be read",
+      warnings: "Warnings",
       truncated: "File listing truncated (too many cards)",
       unknownStatus: "Card has an unknown status",
       unknownStatusFix: "allowed: backlog, todo, in-progress, in-review, testing, ready, merged, blocked, dropped",

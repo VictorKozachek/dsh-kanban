@@ -30,6 +30,7 @@ import {
 } from "../dsh-kanban/lib/board-md.js";
 import { validateArchive } from "../dsh-kanban/lib/archive.js";
 import { findDuplicateCards, isArtifactName } from "../dsh-kanban/lib/board-ignore.js";
+import { checkRoleMap } from "../dsh-kanban/lib/watcher-roles.js";
 
 const args = process.argv.slice(2);
 const asJson = args.includes("--json");
@@ -461,8 +462,19 @@ if (roles && Object.keys(roles).length > 0) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uuid)) bad.push(`${role}: не session-id`);
     else if (!sessionIds.has(uuid)) bad.push(`${role}: сессия не найдена`);
   }
+  // Карта ролей должна сходиться с пресетами сессий (ТЗ §5.4, #098): роль в
+  // `.watcher-roles.json` — это сессия с этим пресетом, а не просто «какая-то».
+  try {
+    const check = checkRoleMap({ boardRoot: project, home: DSH_HOME });
+    for (const item of check.mismatches) {
+      const actual = item.actual === "" ? `«${item.preset}»` : item.actual;
+      bad.push(`${item.role}: у сессии пресет ${actual}, а не ${item.role}`);
+    }
+  } catch {
+    /* логи сессий не читаются — это не приговор карте */
+  }
   if (bad.length === 0) add("ok", "роли", Object.keys(roles).join(", "));
-  else add("warn", "роли", bad.join("; "), "пересоздайте роль с пресетом или поправьте .watcher-roles.json");
+  else add("warn", "роли", bad.join("; "), "пересоздайте роль с пресетом, поправьте .watcher-roles.json или строку плагина");
 } else {
   add(
     "warn",

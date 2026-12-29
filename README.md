@@ -266,6 +266,11 @@ mode described in [KANBAN.md](KANBAN.md).
 - **Cards are never deleted**: a dropped card moves to `.kanban/archive/<id>.md` with the reason
   (`bin/task-archive.sh <id> --reason "…" [--replaced-by N]`), stays in git history, and
   `bin/doctor.sh` fails if a card that existed in `HEAD` disappears without an archive record.
+- The watcher's delivery state (`.kanban/.watcher-state.json`) is versioned, keys expire after
+  `stateTtlDays` (14 by default), and writes are atomic merges — parallel ticks cannot lose keys
+  or resurrect removed ones. `.kanban/.watcher-roles.json` is checked against the sessions'
+  presets: a mismatch shows up as a warning in the log, diagnostics, `bin/doctor.sh` and on the
+  board itself.
 - **Artifact clones are not boards or cards**: `.build`, `target`, `.review-*`, `.dsh`, `.cache`,
   `node_modules`, `.git` (and `worktrees` for board discovery) are skipped by the watcher, the
   board readers and `bin/board-children.sh`; `ignore` in the plugin row or `.kanban/board.json`

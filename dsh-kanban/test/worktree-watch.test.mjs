@@ -123,7 +123,10 @@ function makeCtx(calls) {
 function stateKeys(board) {
   const file = path.join(board, ".kanban", ".watcher-state.json");
   if (!fs.existsSync(file)) return [];
-  return Object.keys(JSON.parse(fs.readFileSync(file, "utf8")));
+  // Формат версионированный: { version, updatedAt, keys: {…} }; плоский старый
+  // тоже читаем — тестам нужны ключи, а не служебные поля.
+  const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  return Object.keys(parsed && typeof parsed.keys === "object" && parsed.keys !== null ? parsed.keys : parsed);
 }
 
 /** Конфиг сторожа для стенда: короткие паузы, чтобы тест не ждал. */

@@ -90,6 +90,12 @@ copy_file "$ROOT/dsh-kanban/lib/board-md.js" "$TARGET/dsh-kanban/lib/board-md.js
 copy_file "$ROOT/dsh-kanban/lib/archive.js" "$TARGET/dsh-kanban/lib/archive.js"
 # Игнор артефактов и дубли карточек (#097): его берут bin/board-status.mjs и doctor.
 copy_file "$ROOT/dsh-kanban/lib/board-ignore.js" "$TARGET/dsh-kanban/lib/board-ignore.js"
+# Карта ролей и состояние сторожа (#098): doctor сверяет карту с пресетами сессий
+# (читает логи — отсюда session-log.js и resume.js).
+copy_file "$ROOT/dsh-kanban/lib/watcher-roles.js" "$TARGET/dsh-kanban/lib/watcher-roles.js"
+copy_file "$ROOT/dsh-kanban/lib/watcher-state.js" "$TARGET/dsh-kanban/lib/watcher-state.js"
+copy_file "$ROOT/dsh-kanban/lib/session-log.js" "$TARGET/dsh-kanban/lib/session-log.js"
+copy_file "$ROOT/dsh-kanban/lib/resume.js" "$TARGET/dsh-kanban/lib/resume.js"
 for skill in write-tests review-compat checkin checkout; do
   copy_file "$ROOT/.agents/skills/$skill/SKILL.md" "$TARGET/.agents/skills/$skill/SKILL.md"
 done

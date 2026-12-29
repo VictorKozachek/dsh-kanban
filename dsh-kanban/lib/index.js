@@ -69,6 +69,8 @@ import { registerBoardSyncService } from "./board-sync-service.js";
 import { registerRolePresets } from "./presets.js";
 import { isIgnoredPath, isSessionId, pickBoardRoot } from "./watcher-core.js";
 import { discoverBoards, isArtifactName } from "./board-ignore.js";
+import { ROLES, checkRoleMap, defaultHome, roleMismatchLines, roleOfPreset } from "./watcher-roles.js";
+import { atomicWriteJson, mergeWatcherState, readWatcherState, stateTtlMs } from "./watcher-state.js";
 import { resumeInterruptedSessions, resumeSettings } from "./resume.js";
 import { runStaleWatchdog, staleSettings } from "./stale.js";
 import { syncOnce, syncSettings } from "./sync.js";
@@ -481,8 +483,9 @@ function loadState(file) {
 
 function saveState(file, state) {
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`);
+    // Атомарно: временный файл + rename. Недописанный файл состояния сломал бы
+    // «какие наряды уже доставлены» при следующем чтении.
+    atomicWriteJson(file, state);
   } catch {
     /* состояние — подсказка, а не источник правды: не сохранилось, переживём */
   }
@@ -520,9 +523,6 @@ function noticeText(item) {
   return `${item.text}\n\nКарточка в ${dir} — работай там: команды выполняй из этого каталога.`;
 }
 
-/** Роли доски: id пресета совпадает с именем роли, но допускаем префикс `preset-`. */
-const ROLES = ["dispatcher", "worker", "reviewer", "verifier"];
-
 /** Файл автокарты ролей — рядом с состоянием сторожа, в `.gitignore`. */
 const ROLES_FILE = ".watcher-roles.json";
 
@@ -547,12 +547,6 @@ function createDeliveryGate(limit) {
       else active -= 1;
     },
   };
-}
-
-/** Роль по id пресета: `reviewer` и `preset-reviewer` — это одно и то же. */
-function roleOfPreset(agentPreset) {
-  const name = String(agentPreset ?? "").replace(/^preset-/, "");
-  return ROLES.includes(name) ? name : null;
 }
 
 /**
@@ -768,6 +762,13 @@ let childrenRegistration = null;
     try {
       boardRegistration = registerBoardService(ctx, {
         resolveSessionCwd: (sessionId) => sessionCwdFromContext(ctx, sessionId),
+        roleWarnings: (root) => {
+          try {
+            return roleMismatchLines(roleCheckFor(root));
+          } catch {
+            return [];
+          }
+        },
       });
     } catch (error) {
       log(ctx, "warn", `служба batch-доски не поднялась: ${error?.message ?? error}`);
@@ -803,7 +804,63 @@ let childrenRegistration = null;
       if (!rolesByRoot.has(key)) rolesByRoot.set(key, { ...configuredRoles });
       return rolesByRoot.get(key);
     };
+
+    /**
+     * Сверка карты ролей с пресетами сессий (их логи читаются с диска).
+     * Кеш на 15 с: `checkRoleMap` распаковывает zstd-логи, а спрашивают её и
+     * обходы доски, и каждый запрос доски из GUI.
+     */
+    const dshHome = defaultHome();
+    const roleCheckCache = new Map();
+    const roleCheckFor = (root) => {
+      const key = `${String(root)}|${JSON.stringify(configuredRoles)}`;
+      const now = Date.now();
+      const cached = roleCheckCache.get(key);
+      if (cached && now - cached.at < 15000) return cached.result;
+      let result;
+      try {
+        result = checkRoleMap({ boardRoot: root, configured: configuredRoles, home: dshHome });
+      } catch (error) {
+        result = { ok: true, map: {}, manual: [], mismatches: [], unverified: [], error: String(error?.message ?? error) };
+      }
+      roleCheckCache.set(key, { at: now, result });
+      return result;
+    };
+    /** Уже сообщённые расхождения: одно событие/предупреждение на набор, не на тик. */
+    const reportedRoleMismatches = new Set();
+    const reportRoleMismatches = (root) => {
+      if (root === undefined || root === null || root === "") return;
+      const result = roleCheckFor(root);
+      const lines = roleMismatchLines(result);
+      if (lines.length > 0) {
+        const signature = `${String(root)}|${lines.join("; ")}`;
+        if (!reportedRoleMismatches.has(signature)) {
+          reportedRoleMismatches.add(signature);
+          diagEvent({
+            board: String(root),
+            step: "roles-mismatch",
+            mismatches: result.mismatches.map((item) => ({ role: item.role, session: item.sessionId, preset: item.preset ?? "", expected: item.role, manual: item.manual === true })),
+          });
+          for (const line of lines) log(ctx, "warn", `карта ролей расходится с пресетами: ${line}`);
+        }
+      }
+      if ((result.unverified ?? []).length > 0) {
+        const signature = `${String(root)}|unverified|${result.unverified.map((item) => `${item.role}:${item.sessionId}`).join(",")}`;
+        if (!reportedRoleMismatches.has(signature)) {
+          reportedRoleMismatches.add(signature);
+          diagEvent({
+            board: String(root),
+            step: "roles-unverified",
+            roles: result.unverified.map((item) => ({ role: item.role, session: item.sessionId })),
+            detail: "лог сессии не найден — пресет не проверить",
+          });
+        }
+      }
+    };
     // Паузы настраиваются: тесты доставки берут короткие, живой профиль — обычные.
+    // TTL ключей состояния сторожа (`.watcher-state.json`): старые ключи не копятся
+    // вечно. Дни — из `stateTtlDays`, по умолчанию 14.
+    const stateTtl = stateTtlMs(config);
     const debounceMs = Number.isFinite(config?.debounceMs) ? Number(config.debounceMs) : DEBOUNCE_MS;
     const catchUpMs = Number.isFinite(config?.catchUpMs) ? Number(config.catchUpMs) : CATCH_UP_MS;
     const deliveryConcurrency = Number.isFinite(config?.deliveryConcurrency) && config.deliveryConcurrency > 0 ? Math.floor(config.deliveryConcurrency) : DELIVERY_CONCURRENCY;
@@ -949,11 +1006,15 @@ let childrenRegistration = null;
       // Автокарту ролей читаем с доски: она переживает перезапуск профиля.
       // Ручной конфиг главнее — он остаётся на случай, когда событие не пришло.
       const boardRoles = rolesFor(root);
+      // Карта ролей могла разойтись с пресетами сессий (сессию пересоздали, пресет
+      // сменили вручную) — это видно в диагностике, логе и на экране доски.
+      reportRoleMismatches(root);
       for (const [role, sessionId] of Object.entries(loadState(path.join(String(board), ".kanban", ROLES_FILE)))) {
         if (!configuredRoles[role] && !boardRoles[role]) boardRoles[role] = String(sessionId);
       }
 
-      const state = loadState(stateFile);
+      // Состояние: версия + TTL + ключи (старый плоский формат читается как есть).
+      let state = readWatcherState(stateFile, { ttlMs: stateTtl }).keys;
       const pendingFile = path.join(String(board), ".kanban", PENDING_FILE);
       const pending = loadState(pendingFile);
       // Налярд мог дойти позже, уже после неудачной попытки: такой след не нужен.
@@ -1040,8 +1101,9 @@ let childrenRegistration = null;
               rememberPending(key, item, result.error || "delivery failed");
               return;
             }
-            state[key] = new Date().toISOString();
-            saveState(stateFile, state);
+            // Merge со свежим файлом: ключи, добавленные другим обходом, не теряются,
+            // а снятый ключ не возвращается из устаревшего снимка в памяти.
+            state = mergeWatcherState(stateFile, { add: { [key]: new Date().toISOString() } }, { ttlMs: stateTtl }).keys;
             if (pending[key]) {
               delete pending[key];
               saveState(pendingFile, pending);
@@ -1073,20 +1135,17 @@ let childrenRegistration = null;
           if (plan.notice) deliverOnce(REFILL_KEY, plan.notice);
           return;
         }
-        let stateDropped = false;
-        let pendingDropped = false;
         if (state[REFILL_KEY]) {
-          delete state[REFILL_KEY];
-          stateDropped = true;
+          // Снимаем ключ ровно у свежего файла: запись состояния из этого же
+          // обхода не должна вернуть только что удалённый сигнал.
+          state = mergeWatcherState(stateFile, { remove: [REFILL_KEY] }, { ttlMs: stateTtl }).keys;
         }
         if (pending[REFILL_KEY]) {
           // Недоставленный сигнал того же недобора: недобора больше нет — повторять
           // нечего.
           delete pending[REFILL_KEY];
-          pendingDropped = true;
+          saveState(pendingFile, pending);
         }
-        if (stateDropped) saveState(stateFile, state);
-        if (pendingDropped) saveState(pendingFile, pending);
       };
 
       const announce = (before, next) => {
@@ -1283,6 +1342,7 @@ let childrenRegistration = null;
       // Закрепляем сразу: карту ролей надо успеть записать до перезапуска профиля.
       fallbackRoles[role] = id;
       persistRoles(fallbackKey);
+      reportRoleMismatches(fallbackKey);
       log(ctx, "info", `роль ${role} закреплена за сессией ${id} (пресет ${agentPreset})`);
       // Сессия вне наблюдаемых досок ролью быть не может: пресет, выбранный в чужом
       // воркспейсе, иначе перехватит роль и наряды уйдут не туда. Проверка

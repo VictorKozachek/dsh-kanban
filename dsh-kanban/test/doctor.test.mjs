@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import zlib from "node:zlib";
 
 import { writeSnapshot } from "../lib/board-md.js";
 
@@ -416,6 +417,36 @@ await check("два файла с одним id в .kanban/tasks — duplicate_c
   assert.match(dup.detail, /001-copy\.md/);
   assert.match(dup.detail, /001\.md/);
   assert.equal(status, 2);
+});
+
+console.log("== doctor: карта ролей и пресеты сессий (#098, ТЗ §5.4)");
+
+/** Лог сессии v4 для проверки пресета (тот же формат, что читает session-log.js). */
+function writeDoctorLog(home, uuid, preset) {
+  const dir = path.join(home, "sessions", "--project--", `session-${uuid.replace(/^session-/, "")}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const lines = [JSON.stringify({ type: "session", version: 4, cwd: "/tmp", agentPreset: preset })];
+  fs.writeFileSync(path.join(dir, "session.v4.jsonl.zstd"), zlib.zstdCompressSync(Buffer.from(lines.join("\n") + "\n")));
+}
+
+await check("карта ролей расходится с пресетом сессии — warn", async () => {
+  const world = makeWorld();
+  // В .watcher-roles.json роль worker закреплена за UUID; у его сессии пресет reviewer.
+  writeDoctorLog(world.home, UUID, "reviewer");
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "роли");
+  assert.equal(item.level, "warn", JSON.stringify(item));
+  assert.match(item.detail, /worker: у сессии пресет reviewer, а не worker/);
+  assert.equal(status, 1);
+});
+
+await check("карта ролей совпадает с пресетом сессии — ok", async () => {
+  const world = makeWorld();
+  writeDoctorLog(world.home, UUID, "worker");
+  const { status, report } = runDoctor(world);
+  const item = report.checks.find((entry) => entry.name === "роли");
+  assert.equal(item.level, "ok", JSON.stringify(item));
+  assert.equal(status, 0);
 });
 
 console.log(`\nвсего: ${passed} ok, ${failed} провал(ов)`);
