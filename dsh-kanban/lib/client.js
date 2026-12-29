@@ -111,7 +111,7 @@ window.__ModuleLoader__.load({
      * принимается как `in-review`, но с предупреждением `legacy_status_alias`.
      * Флаг `allow_legacy_status_aliases` (default true до 1.0) выключает приём.
      */
-    const LEGACY_STATUS_ALIASES = { review: "in-review" };
+    const LEGACY_STATUS_ALIASES = { review: "in-review", done: "merged" };
 
     /** Регистр, пробелы и подчёркивания — свойства записи, а не новые статусы. */
     function normalizeStatusValue(raw) {

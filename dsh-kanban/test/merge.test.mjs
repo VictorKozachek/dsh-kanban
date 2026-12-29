@@ -88,7 +88,7 @@ const STATUS_CASES = [
 ];
 
 // Закрытый словарь (ТЗ §5.2): вне списка — ошибка `unknown_status` в обеих половинах.
-const UNKNOWN_CASES = ["wip", "doing", "done", "заблокировано", "ревью", "тестирование", "слито", "hold", "closed", "нечто-своё"];
+const UNKNOWN_CASES = ["wip", "doing", "заблокировано", "ревью", "тестирование", "слито", "hold", "closed", "нечто-своё"];
 
 check("нормализация статуса совпадает с плагином", () => {
   for (const value of STATUS_CASES) {
@@ -120,6 +120,16 @@ check("легаси-синоним review совпадает в обеих по�
   assert.equal(client.warning.code, "legacy_status_alias");
   assert.throws(() => coreParseStatus("review", { allowLegacyAliases: false }), (error) => error.code === "unknown_status");
   assert.throws(() => plugin.__internals.parseStatus("review", { allowLegacyAliases: false }), (error) => error.code === "unknown_status");
+});
+
+check("легаси-синоним done — merged в обеих половинах", () => {
+  const core = coreParseStatus("done");
+  const client = plugin.__internals.parseStatus("done");
+  assert.equal(core.status, "merged");
+  assert.equal(client.status, "merged");
+  assert.equal(core.warning.code, "legacy_status_alias");
+  assert.equal(client.warning.code, "legacy_status_alias");
+  assert.throws(() => coreParseStatus("done", { allowLegacyAliases: false }), (error) => error.code === "unknown_status");
 });
 
 check("канонический словарь совпадает в обеих половинах", () => {

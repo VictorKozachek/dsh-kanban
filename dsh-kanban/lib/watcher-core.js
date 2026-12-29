@@ -129,10 +129,11 @@ export const COLUMN_IDS = [...CANONICAL_STATUSES];
 /**
  * Легаси-синонимы на время перехода (решение владельца 03.12): `review` ещё
  * принимается как `in-review`, но с предупреждением `legacy_status_alias`.
+ * `done` — старые карточки, уже завершённые (алиас на `merged`).
  * Флаг `allow_legacy_status_aliases` из `.kanban/board.json` (default `true` до
- * 1.0) выключает приём — тогда синоним становится `unknown_status`.
+ * 1.0) выключает приём — тогда синонимы становятся `unknown_status`.
  */
-export const LEGACY_STATUS_ALIASES = { review: "in-review" };
+export const LEGACY_STATUS_ALIASES = { review: "in-review", done: "merged" };
 
 /**
  * Приведение записи к канону: регистр, пробелы и подчёркивания — не отдельные

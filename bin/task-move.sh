@@ -123,13 +123,18 @@ resolve_status() {
   case " ${STATUSES[*]} " in
     *" $canon "*) printf '%s' "$canon"; return 0 ;;
   esac
-  if [[ "$canon" == "review" ]]; then
+  local legacy=""
+  case "$canon" in
+    review) legacy="in-review" ;;
+    done) legacy="merged" ;;
+  esac
+  if [[ -n "$legacy" ]]; then
     if [[ "$(allow_legacy_aliases)" == "1" ]]; then
-      echo "legacy_status_alias: $context: статус «${raw}» принят как in-review — впишите канонический (флаг allow_legacy_status_aliases, default true до 1.0)" >&2
-      printf '%s' "in-review"
+      echo "legacy_status_alias: $context: статус «${raw}» принят как ${legacy} — впишите канонический (флаг allow_legacy_status_aliases, default true до 1.0)" >&2
+      printf '%s' "$legacy"
       return 0
     fi
-    echo "unknown_status: $context: «${raw}» — легаси-синоним «in-review», его приём выключен (allow_legacy_status_aliases: false)" >&2
+    echo "unknown_status: $context: «${raw}» — легаси-синоним «${legacy}», его приём выключен (allow_legacy_status_aliases: false)" >&2
     return 2
   fi
   echo "unknown_status: $context: «${raw}» не из закрытого словаря" >&2

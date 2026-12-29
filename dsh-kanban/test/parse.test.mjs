@@ -173,6 +173,9 @@ assert.ok(
 assert.equal(normalizeStatus(""), "todo", "карточка без статуса считается очередью");
 assert.equal(normalizeStatus("in_progress"), "in-progress");
 assert.equal(normalizeStatus("In Progress"), "in-progress");
+const doneParsed = parseStatus("done");
+assert.equal(doneParsed.status, "merged", "done — легаси-алиас на merged");
+assert.equal(doneParsed.warning.code, "legacy_status_alias", "done — легаси с предупреждением");
 assert.equal(normalizeStatus("testing"), "testing");
 // Закрытый словарь (ТЗ §5.2): `review` — пока легаси-синоним, но с warning.
 const reviewParsed = parseStatus("review");
@@ -186,7 +189,7 @@ assert.throws(
 assert.equal(normalizeStatus("in-review"), "in-review", "статус код-ревью");
 assert.equal(normalizeStatus("In Review"), "in-review", "регистр и пробел нормализуются");
 // Слова вне словаря больше не падают молча в todo/backlog: это ошибка.
-for (const value of ["wip", "done", "hold", "заблокировано", "на ревью", "что-то своё"]) {
+for (const value of ["wip", "hold", "заблокировано", "на ревью", "что-то своё"]) {
   assert.throws(
     () => normalizeStatus(value),
     (error) => error.code === "unknown_status" && error.message.includes("unknown_status"),
@@ -231,7 +234,7 @@ assert.equal(normalizeStatus(" Merged "), "merged", "регистр и проб�
 assert.equal(normalizeStatus("blocked"), "blocked");
 assert.equal(normalizeStatus("dropped"), "dropped");
 assert.equal(parseStatus("review").warning.code, "legacy_status_alias");
-assert.throws(() => normalizeStatus("done"), (error) => error.code === "unknown_status", "done — не из словаря");
+assert.equal(normalizeStatus("done"), "merged", "done — легаси-алиас на merged");
 assert.throws(() => normalizeStatus("что-то своё"), (error) => error.code === "unknown_status", "неизвестный статус — ошибка");
 
 // --- разбор карточки --------------------------------------------------------

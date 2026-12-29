@@ -110,8 +110,14 @@ check("каждый из девяти статусов принимается в
   }
 });
 
+check("done — легаси-алиас на merged с предупреждением", () => {
+  const parsed = parseStatus("done");
+  assert.equal(parsed.status, "merged");
+  assert.equal(parsed.warning.code, "legacy_status_alias");
+});
+
 check("неизвестный статус — ошибка unknown_status с подсказкой", () => {
-  for (const value of ["wip", "done", "hold", "заблокировано", "review!", "archive", "not-a-status"]) {
+  for (const value of ["wip", "hold", "заблокировано", "review!", "archive", "not-a-status"]) {
     assert.throws(
       () => normalizeStatus(value),
       (error) => {
