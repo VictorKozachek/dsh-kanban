@@ -110,10 +110,10 @@ check("каждый из девяти статусов принимается в
   }
 });
 
-check("done — легаси-алиас на merged с предупреждением", () => {
+check("done — полный синоним merged без warning", () => {
   const parsed = parseStatus("done");
   assert.equal(parsed.status, "merged");
-  assert.equal(parsed.warning.code, "legacy_status_alias");
+  assert.equal(parsed.warning, null);
 });
 
 check("неизвестный статус — ошибка unknown_status с подсказкой", () => {

@@ -129,11 +129,14 @@ export const COLUMN_IDS = [...CANONICAL_STATUSES];
 /**
  * Легаси-синонимы на время перехода (решение владельца 03.12): `review` ещё
  * принимается как `in-review`, но с предупреждением `legacy_status_alias`.
- * `done` — старые карточки, уже завершённые (алиас на `merged`).
+ * `done` — полный синоним `merged` (без warning).
  * Флаг `allow_legacy_status_aliases` из `.kanban/board.json` (default `true` до
- * 1.0) выключает приём — тогда синонимы становятся `unknown_status`.
+ * 1.0) выключает приём `review` — тогда он становится `unknown_status`.
  */
-export const LEGACY_STATUS_ALIASES = { review: "in-review", done: "merged" };
+export const LEGACY_STATUS_ALIASES = { review: "in-review" };
+
+/** Полные синонимы статуса без предупреждения (done = merged). */
+export const STATUS_SYNONYMS = { done: "merged" };
 
 /**
  * Приведение записи к канону: регистр, пробелы и подчёркивания — не отдельные
@@ -177,6 +180,8 @@ export function parseStatus(raw, options = {}) {
   // карточка до первого движения). Такую запись считаем `todo`, как и раньше.
   if (value === "") return { status: "todo", raw: String(raw ?? ""), warning: null };
   if (COLUMN_IDS.indexOf(value) >= 0) return { status: value, raw: String(raw ?? ""), warning: null };
+  const synonym = STATUS_SYNONYMS[value];
+  if (synonym) return { status: synonym, raw: String(raw ?? ""), warning: null };
   const legacy = LEGACY_STATUS_ALIASES[value];
   if (legacy && allowLegacy) {
     return {

@@ -175,7 +175,7 @@ assert.equal(normalizeStatus("in_progress"), "in-progress");
 assert.equal(normalizeStatus("In Progress"), "in-progress");
 const doneParsed = parseStatus("done");
 assert.equal(doneParsed.status, "merged", "done — легаси-алиас на merged");
-assert.equal(doneParsed.warning.code, "legacy_status_alias", "done — легаси с предупреждением");
+assert.equal(doneParsed.warning, null, "done — без предупреждения");
 assert.equal(normalizeStatus("testing"), "testing");
 // Закрытый словарь (ТЗ §5.2): `review` — пока легаси-синоним, но с warning.
 const reviewParsed = parseStatus("review");

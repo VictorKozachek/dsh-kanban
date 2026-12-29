@@ -31,7 +31,7 @@
 ## Формат
 
 Допустимые статусы: `backlog | todo | in-progress | in-review | testing | ready | merged | blocked | dropped`.
-Неизвестный статус — ошибка `unknown_status`; `review` и `done` временно принимаются как `in-review`/`merged` с предупреждением (флаг `allow_legacy_status_aliases`).
+Неизвестный статус — ошибка `unknown_status`; `done` — полный синоним `merged` без предупреждения; `review` временно принимается как `in-review` с предупреждением (флаг `allow_legacy_status_aliases`).
 
 ```markdown
 ---

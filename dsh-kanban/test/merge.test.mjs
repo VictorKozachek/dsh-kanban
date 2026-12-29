@@ -122,14 +122,14 @@ check("легаси-синоним review совпадает в обеих по�
   assert.throws(() => plugin.__internals.parseStatus("review", { allowLegacyAliases: false }), (error) => error.code === "unknown_status");
 });
 
-check("легаси-синоним done — merged в обеих половинах", () => {
+check("done — полный синоним merged без warning", () => {
   const core = coreParseStatus("done");
   const client = plugin.__internals.parseStatus("done");
   assert.equal(core.status, "merged");
   assert.equal(client.status, "merged");
-  assert.equal(core.warning.code, "legacy_status_alias");
-  assert.equal(client.warning.code, "legacy_status_alias");
-  assert.throws(() => coreParseStatus("done", { allowLegacyAliases: false }), (error) => error.code === "unknown_status");
+  assert.equal(core.warning, null);
+  assert.equal(client.warning, null);
+  assert.equal(coreParseStatus("done", { allowLegacyAliases: false }).status, "merged");
 });
 
 check("канонический словарь совпадает в обеих половинах", () => {

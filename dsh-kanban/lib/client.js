@@ -111,7 +111,8 @@ window.__ModuleLoader__.load({
      * принимается как `in-review`, но с предупреждением `legacy_status_alias`.
      * Флаг `allow_legacy_status_aliases` (default true до 1.0) выключает приём.
      */
-    const LEGACY_STATUS_ALIASES = { review: "in-review", done: "merged" };
+    const LEGACY_STATUS_ALIASES = { review: "in-review" };
+    const STATUS_SYNONYMS = { done: "merged" };
 
     /** Регистр, пробелы и подчёркивания — свойства записи, а не новые статусы. */
     function normalizeStatusValue(raw) {
@@ -136,6 +137,8 @@ window.__ModuleLoader__.load({
       const value = normalizeStatusValue(raw);
       if (value === "") return { status: "todo", raw: String(raw == null ? "" : raw), warning: null };
       if (COLUMN_IDS.indexOf(value) >= 0) return { status: value, raw: String(raw == null ? "" : raw), warning: null };
+      const synonym = STATUS_SYNONYMS[value];
+      if (synonym) return { status: synonym, raw: String(raw == null ? "" : raw), warning: null };
       const legacy = LEGACY_STATUS_ALIASES[value];
       if (legacy && allowLegacy) {
         return {

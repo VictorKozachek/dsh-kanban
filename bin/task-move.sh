@@ -123,10 +123,10 @@ resolve_status() {
   case " ${STATUSES[*]} " in
     *" $canon "*) printf '%s' "$canon"; return 0 ;;
   esac
+  if [[ "$canon" == "done" ]]; then printf '%s' "merged"; return 0; fi
   local legacy=""
   case "$canon" in
     review) legacy="in-review" ;;
-    done) legacy="merged" ;;
   esac
   if [[ -n "$legacy" ]]; then
     if [[ "$(allow_legacy_aliases)" == "1" ]]; then

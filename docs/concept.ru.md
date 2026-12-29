@@ -173,8 +173,8 @@ backlog | todo | in-progress | in-review | testing | ready | merged | blocked | 
   task-move, а не молчаливый `todo`;
 - легаси-алиасы на переходный период:
   - `review` → `in-review`;
-  - `done` → `merged`;
-  они принимаются с предупреждением `legacy_status_alias`;
+  - `done` → `merged` — полный синоним, **без предупреждения**;
+  `review` принимается с предупреждением `legacy_status_alias`;
 - флаг `allow_legacy_status_aliases` (в `.kanban/board.json`) по умолчанию
   `true` до 1.0; `false` превращает алиасы в `unknown_status`.
 
