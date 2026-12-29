@@ -2,7 +2,7 @@
 
 **Канбан-доска агентских команд внутри [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).**
 
-[English version](README.md) · [Фичалист](FEATURES.ru.md) · [Полное руководство](KANBAN.md) · [Протокол агентов](AGENTS.md) · [Лицензия MIT](LICENSE)
+[English version](README.md) · [Фичалист](FEATURES.ru.md) · [Полное руководство](KANBAN.md) · [Концепция](docs/concept.ru.md) · [Протокол агентов](AGENTS.md) · [Лицензия MIT](LICENSE)
 
 ![Доска в правом сайдбаре: воркспейсы, сессии ролей, чат и вкладка «Канбан»](dsh-kanban/docs/board-mockup-panel-dark.png)
 
