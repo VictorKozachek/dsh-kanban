@@ -16,9 +16,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 
 import { atomicWriteJson } from "./watcher-state.js";
-import { readLog } from "./session-log.js";
+import { splitFrames } from "./session-log.js";
 import { sessionLogIndex } from "./resume.js";
 
 /** Роли доски: id пресета совпадает с именем роли (допускаем префикс `preset-`). */
@@ -85,18 +86,140 @@ export function effectiveRoleMap({ boardRoot, configured = {} } = {}) {
 }
 
 /**
- * Пресет сессии из её лога (проекция `agentPreset`: заголовок + последнее
- * событие `agent-preset/selected`). Пусто — лога нет или пресет не записан.
+ * Кеш пресетов сессий: `путь к логу → { mtimeMs, size, preset }`, общий для
+ * всех досок процесса. Лог большой (у диспетчера — 12 МБ), поэтому один и тот
+ * же файл декодируется один раз, пока не изменился его mtime/размер.
+ */
+const presetCache = new Map();
+const presetStats = { reads: 0, bytesRead: 0 };
+
+/** Сбросить кеш пресетов (тесты, смена DSH_HOME). */
+export function resetPresetCache() {
+  presetCache.clear();
+  presetStats.reads = 0;
+  presetStats.bytesRead = 0;
+}
+
+/** Диагностика кеша: сколько раз реально читали лог. */
+export function presetCacheStats() {
+  return { reads: presetStats.reads, bytesRead: presetStats.bytesRead, entries: presetCache.size };
+}
+
+/** Пресет из набора zstd-кадров: последнее `agent-preset/selected`, иначе базовая. */
+function presetFromFrames(frames, baseline) {
+  let preset = baseline;
+  // Последнее событие выбора пресета: смотрим кадры с конца и не разбираем
+  // остальные строки — полный `decodeLog` на 12-мегабайтном логе занимал секунды.
+  for (let index = frames.length - 1; index >= 0; index -= 1) {
+    let text;
+    try {
+      text = zlib.zstdDecompressSync(frames[index]).toString("utf8");
+    } catch {
+      continue;
+    }
+    if (!text.includes("agent-preset/selected")) continue;
+    let found = "";
+    for (const line of text.split("\n")) {
+      if (!line.includes("agent-preset/selected")) continue;
+      try {
+        const value = JSON.parse(line);
+        if (value?.type === "agent-preset/selected" && typeof value?.data?.agentPreset === "string") found = value.data.agentPreset;
+      } catch {
+        /* не json — это текст сообщения, не событие */
+      }
+    }
+    if (found !== "") return found;
+  }
+  return preset;
+}
+
+/** Пресет из полного лога: заголовок первого кадра и события. */
+function readPresetFromBuffer(buffer) {
+  const { frames, torn } = splitFrames(buffer);
+  const consumed = Math.max(0, buffer.length - (torn ?? 0));
+  if (frames.length === 0) return { preset: "", consumed: 0 };
+  let headerPreset = "";
+  try {
+    const first = zlib.zstdDecompressSync(frames[0]).toString("utf8").split("\n")[0];
+    const header = JSON.parse(first);
+    if (typeof header?.agentPreset === "string") headerPreset = header.agentPreset;
+  } catch {
+    /* битый первый кадр — останемся без заголовка */
+  }
+  return { preset: presetFromFrames(frames, headerPreset), consumed };
+}
+
+/**
+ * Пресет сессии из её лога: заголовок + последнее `agent-preset/selected`.
+ *
+ * Чтение кешируется по пути лога и его `mtime`/размеру, общий для всех досок
+ * процесса: десятки досок с одними и теми же сессиями не декодируют один лог
+ * заново, а повторный вызов в пределах кеша файл не читает. Живой лог только
+ * дописывается, поэтому при росте файла дочитывается лишь хвост после уже
+ * разобранных кадров (полное чтение — первый раз, после переписывания лога или
+ * мусорного хвоста). Пусто — лога нет или пресет в нём не записан (старая
+ * сессия) — это «не проверено», а не расхождение.
  */
 export function presetOfLog(file) {
-  const log = readLog(file);
-  if (!log) return "";
-  let preset = typeof log.header?.agentPreset === "string" ? log.header.agentPreset : "";
-  for (const event of log.events ?? []) {
-    if (event?.type === "agent-preset/selected" && typeof event?.data?.agentPreset === "string") {
-      preset = event.data.agentPreset;
+  const path_ = String(file);
+  let stat;
+  try {
+    stat = fs.statSync(path_);
+  } catch {
+    presetCache.delete(path_);
+    return "";
+  }
+  const cached = presetCache.get(path_);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.preset;
+
+  // Лог только дописывается: если он вырос, читаем лишь хвост после уже
+  // разобранных кадров и ищем событие в нём. Это дёшево даже для 12-МБ лога,
+  // который живой диспетчер дописывает каждую секунду.
+  if (cached && stat.size > cached.size && cached.offset > 0 && cached.offset <= stat.size) {
+    let fd = null;
+    try {
+      fd = fs.openSync(path_, "r");
+      const tailLength = stat.size - cached.offset;
+      const tail = Buffer.alloc(tailLength);
+      fs.readSync(fd, tail, 0, tailLength, cached.offset);
+      const { frames, torn } = splitFrames(tail);
+      const consumed = Math.max(0, tail.length - (torn ?? 0));
+      if (frames.length > 0) {
+        presetStats.reads += 1;
+        presetStats.bytesRead += tailLength;
+        const preset = presetFromFrames(frames, cached.preset);
+        presetCache.set(path_, {
+          mtimeMs: stat.mtimeMs,
+          size: cached.offset + consumed,
+          offset: cached.offset + consumed,
+          preset,
+        });
+        return preset;
+      }
+    } catch {
+      /* не удалось дочитать хвост — падаем в полное чтение */
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          /* уже закрыт */
+        }
+      }
     }
   }
+
+  // Полное чтение: первый раз, после переписывания лога или мусорного хвоста.
+  let buffer;
+  try {
+    buffer = fs.readFileSync(path_);
+  } catch {
+    return "";
+  }
+  presetStats.reads += 1;
+  presetStats.bytesRead += buffer.length;
+  const { preset, consumed } = readPresetFromBuffer(buffer);
+  presetCache.set(path_, { mtimeMs: stat.mtimeMs, size: consumed, offset: consumed, preset });
   return preset;
 }
 
@@ -111,6 +234,19 @@ export function presetOfLog(file) {
  */
 export function checkRoleMap({ boardRoot, configured = {}, home = defaultHome(), sessions = null } = {}) {
   const { map, manual } = effectiveRoleMap({ boardRoot, configured });
+  return checkRoleMapByMap({ map, manual, home, sessions });
+}
+
+/**
+ * Сверка уже собранной карты с пресетами сессий. Вынесено отдельно, чтобы
+ * десятки досок с одной и той же картой проверялись/кешировались один раз.
+ *
+ * @param options - `{ map, manual, home, sessions }`.
+ * @returns `{ ok, map, manual, mismatches, unverified }`.
+ */
+export function checkRoleMapByMap({ map = {}, manual = [], home = defaultHome(), sessions = null } = {}) {
+  // Индекс логов строится на вызов; вызовы дедуплицированы по карте ролей и
+  // закешированы выше, так что readdir по сессиям не идёт на каждый обход доски.
   const index = sessions ?? sessionLogIndex(home);
   const mismatches = [];
   const unverified = [];
@@ -122,9 +258,15 @@ export function checkRoleMap({ boardRoot, configured = {}, home = defaultHome(),
       continue;
     }
     const preset = presetOfLog(file);
+    // В логе нет ни заголовочного пресета, ни событий выбора (старая сессия) —
+    // проверить нечего: это «не проверено», а не «расхождение с пресетом ?».
+    if (preset === "") {
+      unverified.push({ role, sessionId });
+      continue;
+    }
     const actual = roleOfPreset(preset);
     if (actual !== role) {
-      mismatches.push({ role, sessionId, preset: preset || "?", actual: actual ?? "", manual: manual.includes(role) });
+      mismatches.push({ role, sessionId, preset, actual: actual ?? "", manual: manual.includes(role) });
     }
   }
   return { ok: mismatches.length === 0, map, manual, mismatches, unverified };

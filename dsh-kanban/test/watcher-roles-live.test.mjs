@@ -63,7 +63,7 @@ function makeBoard(cards) {
 
 const WORKER_ID = "44444444-4444-4444-8444-444444444444";
 
-function makeCtx({ board, cwd }) {
+function makeCtx({ board, cwd, cwds = {} }) {
   const handlers = new Map();
   const services = new Map();
   const prompts = [];
@@ -80,7 +80,9 @@ function makeCtx({ board, cwd }) {
     get: (name) => {
       if (name === "sessionQuery") {
         return {
-          observeSession: async (sessionId) => ({ header: { cwd: sessionId === "session-live" ? cwd : board } }),
+          observeSession: async (sessionId) => ({
+            header: { cwd: cwds[sessionId] ?? (sessionId === "session-live" ? cwd : board) },
+          }),
         };
       }
       return undefined;
@@ -149,6 +151,46 @@ await check("карта совпадает с пресетами — преду�
   const service = ctx.services.get("kanbanBoard");
   const read = await service.read({ sessionId: "session-live" });
   assert.deepEqual(read.value.warnings, []);
+  ctx.pick("dispose")();
+});
+
+await check("две доски с одной картой: одно событие roles-mismatch и одна строка в лог", async () => {
+  const id = "77777777-7777-4777-8777-777777777777";
+  writeSessionLog(id, { preset: "worker" });
+  const boardA = makeBoard([["004", "in-review", "session-55555555-5555-4555-8555-555555555555"]]);
+  const boardB = makeBoard([["005", "in-review", "session-55555555-5555-4555-8555-555555555555"]]);
+  const ctx = makeCtx({ board: boardA, cwd: boardA });
+  apply(ctx, { boards: [boardA, boardB], roles: { reviewer: `session-${id}` }, catchUpMs: 20, debounceMs: 20 });
+  await sleep(350);
+
+  const diag = JSON.parse(fs.readFileSync(diagFile, "utf8"));
+  const events = (diag.events ?? []).filter(
+    (item) => item.step === "roles-mismatch" && (item.board === boardA || item.board === boardB),
+  );
+  assert.equal(events.length, 1, `событий roles-mismatch: ${events.length}, а должно быть одно на карту`);
+
+  const lines = ctx.warns.filter((line) => line.includes("карта ролей расходится с пресетами"));
+  assert.equal(lines.length, 1, `строк в лог: ${lines.length}, а должна быть одна`);
+  ctx.pick("dispose")();
+});
+
+await check("доска сессии с cwd в worktree: корень доски резолвится, предупреждение видно", async () => {
+  const id = "88888888-8888-4888-8888-888888888888";
+  writeSessionLog(id, { preset: "worker" });
+  const board = makeBoard([["006", "in-review", "session-55555555-5555-4555-8555-555555555555"]]);
+  const worktree = path.join(board, "worktrees", "006");
+  fs.mkdirSync(worktree, { recursive: true });
+  const ctx = makeCtx({ board, cwd: worktree, cwds: { "session-worktree": worktree } });
+  apply(ctx, { boards: [board], roles: { reviewer: `session-${id}` }, catchUpMs: 20, debounceMs: 20 });
+  await sleep(250);
+
+  const service = ctx.services.get("kanbanBoard");
+  const read = await service.read({ sessionId: "session-worktree" });
+  assert.equal(read.ok, true);
+  assert.ok(
+    read.value.warnings.some((line) => line.includes("роль reviewer") && line.includes("worker")),
+    `сессия с cwd в worktree не получила предупреждений: ${JSON.stringify(read.value.warnings)}`,
+  );
   ctx.pick("dispose")();
 });
 

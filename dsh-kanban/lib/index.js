@@ -69,7 +69,7 @@ import { registerBoardSyncService } from "./board-sync-service.js";
 import { registerRolePresets } from "./presets.js";
 import { isIgnoredPath, isSessionId, pickBoardRoot } from "./watcher-core.js";
 import { discoverBoards, isArtifactName } from "./board-ignore.js";
-import { ROLES, checkRoleMap, defaultHome, roleMismatchLines, roleOfPreset } from "./watcher-roles.js";
+import { ROLES, checkRoleMapByMap, defaultHome, effectiveRoleMap, roleMismatchLines, roleOfPreset } from "./watcher-roles.js";
 import { atomicWriteJson, mergeWatcherState, readWatcherState, stateTtlMs } from "./watcher-state.js";
 import { resumeInterruptedSessions, resumeSettings } from "./resume.js";
 import { runStaleWatchdog, staleSettings } from "./stale.js";
@@ -762,8 +762,12 @@ let childrenRegistration = null;
     try {
       boardRegistration = registerBoardService(ctx, {
         resolveSessionCwd: (sessionId) => sessionCwdFromContext(ctx, sessionId),
-        roleWarnings: (root) => {
+        roleWarnings: (cwd) => {
           try {
+            // В службу приходит cwd сессии — это может быть её рабочее дерево
+            // (`worktrees/NNN`), а карта ролей лежит в корне доски. Резолвим тем же
+            // boardRootOf, что и сторож.
+            const root = boardRootOf(cwd) ?? cwd;
             return roleMismatchLines(roleCheckFor(root));
           } catch {
             return [];
@@ -813,15 +817,26 @@ let childrenRegistration = null;
     const dshHome = defaultHome();
     const roleCheckCache = new Map();
     const roleCheckFor = (root) => {
-      const key = `${String(root)}|${JSON.stringify(configuredRoles)}`;
+      let map = {};
+      let manual = [];
+      try {
+        ({ map, manual } = effectiveRoleMap({ boardRoot: root, configured: configuredRoles }));
+      } catch {
+        return { ok: true, map: {}, manual: [], mismatches: [], unverified: [] };
+      }
+      // Ключ — по содержимому карты, а не по доске: в большом проекте десятки
+      // досок ссылаются на одни и те же сессии ролей и получают один результат.
+      const key = `${JSON.stringify(map)}|${JSON.stringify(manual)}|${dshHome}`;
       const now = Date.now();
       const cached = roleCheckCache.get(key);
       if (cached && now - cached.at < 15000) return cached.result;
       let result;
       try {
-        result = checkRoleMap({ boardRoot: root, configured: configuredRoles, home: dshHome });
+        // Пресеты сессий читаются с общим кешем по mtime/размеру лога
+        // (`presetOfLog`), поэтому лог большого диспетчера декодируется один раз.
+        result = checkRoleMapByMap({ map, manual, home: dshHome });
       } catch (error) {
-        result = { ok: true, map: {}, manual: [], mismatches: [], unverified: [], error: String(error?.message ?? error) };
+        result = { ok: true, map, manual, mismatches: [], unverified: [], error: String(error?.message ?? error) };
       }
       roleCheckCache.set(key, { at: now, result });
       return result;
@@ -833,7 +848,9 @@ let childrenRegistration = null;
       const result = roleCheckFor(root);
       const lines = roleMismatchLines(result);
       if (lines.length > 0) {
-        const signature = `${String(root)}|${lines.join("; ")}`;
+        // Один и тот же набор расхождений у десятков досок — одно событие и одна
+        // строка в лог, а не по строке на доску (иначе диагностика вытесняется).
+        const signature = `mismatch|${JSON.stringify(configuredRoles)}|${lines.join("; ")}`;
         if (!reportedRoleMismatches.has(signature)) {
           reportedRoleMismatches.add(signature);
           diagEvent({
@@ -845,7 +862,7 @@ let childrenRegistration = null;
         }
       }
       if ((result.unverified ?? []).length > 0) {
-        const signature = `${String(root)}|unverified|${result.unverified.map((item) => `${item.role}:${item.sessionId}`).join(",")}`;
+        const signature = `unverified|${JSON.stringify(configuredRoles)}|${result.unverified.map((item) => `${item.role}:${item.sessionId}`).join(",")}`;
         if (!reportedRoleMismatches.has(signature)) {
           reportedRoleMismatches.add(signature);
           diagEvent({

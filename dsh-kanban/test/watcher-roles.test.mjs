@@ -21,9 +21,12 @@ import {
   ROLES,
   ROLE_FILE,
   checkRoleMap,
+  checkRoleMapByMap,
   effectiveRoleMap,
+  presetCacheStats,
   presetOfLog,
   readRoleMap,
+  resetPresetCache,
   roleMismatchLines,
   roleOfPreset,
   writeRoleMap,
@@ -48,11 +51,23 @@ function writeSessionLog(home, uuid, { preset = "worker", events = [], withLog =
   const dir = path.join(home, "sessions", "project", `session-${uuid}`);
   fs.mkdirSync(dir, { recursive: true });
   if (!withLog) return;
-  const lines = [JSON.stringify({ type: "session", version: 4, cwd: "/tmp", agentPreset: preset })];
+  const header = { type: "session", version: 4, cwd: "/tmp" };
+  if (preset !== null) header.agentPreset = preset;
+  const lines = [JSON.stringify(header)];
   events.forEach((agentPreset, index) => {
     lines.push(JSON.stringify({ type: "agent-preset/selected", seq: index + 1, time: 1000 + index, data: { agentPreset } }));
   });
   fs.writeFileSync(path.join(dir, "session.v4.jsonl.zstd"), zlib.zstdCompressSync(Buffer.from(lines.join("\n") + "\n")));
+}
+
+/** Дописать в лог кадр с событием выбора пресета (как это делает живой DSH). */
+function appendPresetEvent(home, uuid, agentPreset) {
+  const file = path.join(home, "sessions", "project", `session-${uuid}`, "session.v4.jsonl.zstd");
+  const frame = zlib.zstdCompressSync(
+    Buffer.from(JSON.stringify({ type: "agent-preset/selected", seq: 99, time: 2000, data: { agentPreset } }) + "\n"),
+  );
+  fs.appendFileSync(file, frame);
+  return frame.length;
 }
 
 function makeBoard(roles = {}) {
@@ -111,6 +126,7 @@ await check("пресет сессии: заголовок лога и посл�
 });
 
 await check("сверка: карта совпадает с пресетами", async () => {
+  resetPresetCache();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
   writeSessionLog(home, A, { preset: "worker" });
   writeSessionLog(home, B, { preset: "standard", events: ["reviewer"] });
@@ -122,6 +138,7 @@ await check("сверка: карта совпадает с пресетами",
 });
 
 await check("сверка: у сессии другой пресет — расхождение (warning)", async () => {
+  resetPresetCache();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
   writeSessionLog(home, A, { preset: "reviewer" });
   writeSessionLog(home, B, { preset: "standard" });
@@ -140,6 +157,7 @@ await check("сверка: у сессии другой пресет — рас�
 });
 
 await check("сверка: без лога сессии — «не проверено», а не расхождение", async () => {
+  resetPresetCache();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
   const board = makeBoard({ worker: A });
   const result = checkRoleMap({ boardRoot: board, home });
@@ -149,6 +167,7 @@ await check("сверка: без лога сессии — «не провер�
 });
 
 await check("сверка: ручной id из конфига тоже проверяется и помечается manual", async () => {
+  resetPresetCache();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
   writeSessionLog(home, C, { preset: "verifier" });
   const board = makeBoard({ worker: A });
@@ -159,6 +178,84 @@ await check("сверка: ручной id из конфига тоже пров
   assert.equal(result.mismatches[0].sessionId, C);
   assert.equal(result.mismatches[0].manual, true);
   assert.match(roleMismatchLines(result)[0], /ручной id в строке плагина/);
+});
+
+await check("сверка: лог без пресета вовсе (старая сессия) — «не проверено», а не mismatch", async () => {
+  resetPresetCache();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
+  writeSessionLog(home, A, { preset: null });
+  const board = makeBoard({ worker: A });
+  const result = checkRoleMap({ boardRoot: board, home });
+  assert.equal(result.ok, true, "без пресета в логе карту считать неверной нельзя");
+  assert.deepEqual(result.mismatches, []);
+  assert.deepEqual(result.unverified, [{ role: "worker", sessionId: A }]);
+});
+
+await check("кеш пресетов: две доски с одной картой не декодируют лог дважды", async () => {
+  resetPresetCache();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
+  writeSessionLog(home, A, { preset: "worker" });
+  writeSessionLog(home, B, { preset: "reviewer" });
+  const board1 = makeBoard({ worker: A, reviewer: B });
+  const board2 = makeBoard({ worker: A, reviewer: B });
+
+  const first = checkRoleMap({ boardRoot: board1, home });
+  assert.equal(first.ok, true);
+  assert.equal(presetCacheStats().reads, 2, "первый проход читает два лога (две сессии)");
+
+  // Вторая доска с той же картой: пресеты уже в кеше — файлы не перечитываются.
+  const second = checkRoleMap({ boardRoot: board2, home });
+  assert.equal(second.ok, true);
+  assert.equal(presetCacheStats().reads, 2, "вторая доска не должна декодировать логи заново");
+
+  // Повторный вызов в пределах кеша тоже не читает лог.
+  checkRoleMap({ boardRoot: board1, home });
+  checkRoleMapByMap({ map: { worker: A, reviewer: B }, manual: [], home });
+  assert.equal(presetCacheStats().reads, 2);
+});
+
+await check("кеш пресетов: изменившийся лог (mtime/размер) читается заново", async () => {
+  resetPresetCache();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
+  writeSessionLog(home, A, { preset: "worker" });
+  const board = makeBoard({ worker: A });
+  assert.equal(checkRoleMap({ boardRoot: board, home }).ok, true);
+  assert.equal(presetCacheStats().reads, 1);
+
+  // Сессия сменила пресет: в лог дописано событие (файл вырос).
+  writeSessionLog(home, A, { preset: "worker", events: ["reviewer"] });
+  const after = checkRoleMap({ boardRoot: board, home });
+  assert.equal(presetCacheStats().reads, 2, "изменённый лог должен быть прочитан заново");
+  assert.equal(after.ok, false);
+  assert.equal(after.mismatches[0].preset, "reviewer");
+});
+
+await check("кеш пресетов: живой лог дочитывается с хвоста, а не перечитывается целиком", async () => {
+  resetPresetCache();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kanban-roles-home-"));
+  writeSessionLog(home, A, { preset: "worker" });
+  // Надуем лог: много кадров, чтобы полное чтение было заметно дороже хвоста.
+  for (let index = 0; index < 20; index += 1) {
+    appendPresetEvent(home, A, "worker");
+  }
+  const board = makeBoard({ worker: A });
+  assert.equal(checkRoleMap({ boardRoot: board, home }).ok, true);
+  const first = presetCacheStats();
+  assert.equal(first.reads, 1);
+  assert.equal(first.bytesRead > 0, true);
+
+  // Сессия сменила пресет: живой лог вырос на один кадр.
+  const appended = appendPresetEvent(home, A, "reviewer");
+  const after = checkRoleMap({ boardRoot: board, home });
+  assert.equal(after.ok, false);
+  assert.equal(after.mismatches[0].preset, "reviewer");
+  const second = presetCacheStats();
+  assert.equal(second.reads, 2, "новый кадр должен быть прочитан");
+  assert.equal(
+    second.bytesRead - first.bytesRead,
+    appended,
+    "при росте лога читается только хвост, а не весь файл",
+  );
 });
 
 console.log(`\nвсего: ${passed} ok, ${failed} провал(ов)`);
